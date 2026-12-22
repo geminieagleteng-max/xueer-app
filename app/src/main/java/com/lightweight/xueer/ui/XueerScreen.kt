@@ -2,6 +2,7 @@ package com.lightweight.xueer.ui
 
 import android.content.Intent
 import android.provider.Settings
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -48,8 +49,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -57,7 +60,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
@@ -68,6 +75,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import kotlinx.coroutines.delay
 import com.lightweight.xueer.model.AppUsageCategory
 import com.lightweight.xueer.model.AppUsageEntry
 import com.lightweight.xueer.model.CalendarMonth
@@ -426,14 +434,63 @@ private fun TimetableTab(
     onClickSlot: (dayOfWeek: Int, period: Int) -> Unit
 ) {
     val colors = SeriesTheme.colors
-    val todayDay = remember { XueerDateUtils.currentSchoolDayOfWeek() }
-    val currentPeriod = remember { XueerDateUtils.currentPeriodNumber() }
+    var todayDay by remember { mutableIntStateOf(XueerDateUtils.currentSchoolDayOfWeek()) }
+    var currentPeriod by remember { mutableIntStateOf(XueerDateUtils.currentPeriodNumber()) }
+
+    // 每 30 秒自動更新目前節次，確保換節時即時標註顏色
+    LaunchedEffect(Unit) {
+        while (true) {
+            todayDay = XueerDateUtils.currentSchoolDayOfWeek()
+            currentPeriod = XueerDateUtils.currentPeriodNumber()
+            delay(30_000L)
+        }
+    }
+
+    val activePeriodInfo = HighSchoolPeriods.list.firstOrNull { it.number == currentPeriod }
+    val activeSlot = if (todayDay in 1..5 && currentPeriod in 1..8) {
+        timetable[TimetableSlot.slotKey(todayDay, currentPeriod)]
+    } else null
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
     ) {
+        if (activePeriodInfo != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp)
+                    .background(colors.accentSoft, SeriesShapes.Card)
+                    .border(SeriesDimens.HairlineWidth, colors.accent.copy(alpha = 0.35f), SeriesShapes.Card)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .background(colors.accent, CircleShape)
+                    )
+                    Text(
+                        text = "上課中 · 第 ${activePeriodInfo.number} 節 ${activeSlot?.subject ?: "空堂"}",
+                        color = colors.accent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                Text(
+                    text = "${activePeriodInfo.startText}–${activePeriodInfo.endText}",
+                    color = colors.accent.copy(alpha = 0.85f),
+                    fontSize = 11.sp
+                )
+            }
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -488,24 +545,25 @@ private fun TimetableTab(
                         .height(58.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val isCurrentPeriodRow = period.number == currentPeriod
                     // 節次與時間
                     Column(
                         modifier = Modifier
                             .width(38.dp)
                             .fillMaxHeight()
-                            .background(colors.paperBg),
+                            .background(if (isCurrentPeriodRow) colors.accentSoft else colors.paperBg),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center
                     ) {
                         Text(
                             text = period.number.toString(),
-                            color = if (period.number == currentPeriod) colors.accent else colors.inkPrimary,
+                            color = if (isCurrentPeriodRow) colors.accent else colors.inkPrimary,
                             fontSize = 12.sp,
-                            fontWeight = if (period.number == currentPeriod) FontWeight.Bold else FontWeight.Medium
+                            fontWeight = if (isCurrentPeriodRow) FontWeight.Bold else FontWeight.Medium
                         )
                         Text(
                             text = period.startText,
-                            color = colors.inkMuted,
+                            color = if (isCurrentPeriodRow) colors.accent else colors.inkMuted,
                             fontSize = 8.sp
                         )
                     }
@@ -527,17 +585,10 @@ private fun TimetableTab(
                                 .fillMaxHeight()
                                 .background(
                                     when {
-                                        isNow -> colors.accentSoft
-                                        isTodayCol -> colors.paperBg.copy(alpha = 0.65f)
+                                        isNow -> colors.accent
+                                        isTodayCol -> colors.accentSoft.copy(alpha = 0.45f)
                                         period.number == 8 && slot == null -> colors.paperBg.copy(alpha = 0.4f)
                                         else -> colors.cardBg
-                                    }
-                                )
-                                .then(
-                                    if (isNow) {
-                                        Modifier.border(1.5.dp, colors.accent)
-                                    } else {
-                                        Modifier
                                     }
                                 )
                                 .clickable { onClickSlot(day, period.number) }
@@ -551,9 +602,9 @@ private fun TimetableTab(
                                 ) {
                                     Text(
                                         text = slot.subject,
-                                        color = if (isNow) colors.accent else colors.inkPrimary,
+                                        color = if (isNow) Color.White else colors.inkPrimary,
                                         fontSize = 12.sp,
-                                        fontWeight = if (isNow) FontWeight.SemiBold else FontWeight.Medium,
+                                        fontWeight = if (isNow) FontWeight.Bold else FontWeight.Medium,
                                         textAlign = TextAlign.Center,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
@@ -563,13 +614,20 @@ private fun TimetableTab(
                                         Spacer(modifier = Modifier.height(2.dp))
                                         Text(
                                             text = slot.room,
-                                            color = colors.inkMuted,
+                                            color = if (isNow) Color.White.copy(alpha = 0.85f) else colors.inkMuted,
                                             fontSize = 9.sp,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                 }
+                            } else if (isNow) {
+                                Text(
+                                    text = "現在",
+                                    color = Color.White.copy(alpha = 0.9f),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
                             }
                         }
                     }
@@ -579,7 +637,7 @@ private fun TimetableTab(
 
         Spacer(modifier = Modifier.height(8.dp))
         Text(
-            text = "點任一格子可編輯科目、教室或備忘（第 8 節常態留空）",
+            text = "點任一格子可編輯科目、教室或備忘（上課中節次自動亮色標註）",
             color = colors.inkMuted,
             fontSize = 11.sp,
             textAlign = TextAlign.Center,
@@ -1195,43 +1253,13 @@ private fun AppUsageTab(
             }
         }
 
-        // 四大分類佔比
+        // 四大分類圓餅圖與佔比統計
         item {
             SeriesSectionCard(title = "分類統計") {
-                val byCat = state.usageByCategoryMs
-                AppUsageCategory.entries.forEach { cat ->
-                    val catMs = byCat[cat] ?: 0L
-                    val catRatio = if (totalMs > 0L) (catMs.toFloat() / totalMs.toFloat()) else 0f
-                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(cat.label, color = colors.inkPrimary, fontSize = 12.sp)
-                            Text(
-                                text = XueerDateUtils.formatDuration(catMs),
-                                color = colors.inkSecondary,
-                                fontSize = 12.sp
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(4.dp)
-                                .background(colors.softSurface, SeriesShapes.MicroTag)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth(catRatio.coerceIn(0f, 1f))
-                                    .fillMaxHeight()
-                                    .background(
-                                        if (cat.isEntertainment) colors.warning.copy(alpha = 0.75f) else colors.accent,
-                                        SeriesShapes.MicroTag
-                                    )
-                            )
-                        }
-                    }
-                }
+                UsageCategoryPieChart(
+                    usageByCategoryMs = state.usageByCategoryMs,
+                    totalMs = totalMs
+                )
             }
         }
 
@@ -1319,7 +1347,7 @@ private fun AppUsageTab(
                                 .fillMaxWidth(barRatio)
                                 .fillMaxHeight()
                                 .background(
-                                    if (entry.category.isEntertainment) colors.warning.copy(alpha = 0.7f) else colors.accent,
+                                    categoryChartColor(entry.category),
                                     SeriesShapes.MicroTag
                                 )
                         )
@@ -1334,6 +1362,127 @@ private fun AppUsageTab(
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
                 )
+            }
+        }
+    }
+}
+
+private fun categoryChartColor(category: AppUsageCategory): Color = when (category) {
+    AppUsageCategory.SOCIAL -> Color(0xFF9B2C2C)      // 無印臙脂紅
+    AppUsageCategory.MEDIA_GAME -> Color(0xFFC07A4B)  // 陶土橘棕
+    AppUsageCategory.STUDY -> Color(0xFF3B5249)       // 抹茶綠
+    AppUsageCategory.OTHER -> Color(0xFF9E9A90)       // 暖石炭灰
+}
+
+@Composable
+private fun UsageCategoryPieChart(
+    usageByCategoryMs: Map<AppUsageCategory, Long>,
+    totalMs: Long
+) {
+    val colors = SeriesTheme.colors
+    val slices = AppUsageCategory.entries.map { cat ->
+        Triple(cat, usageByCategoryMs[cat] ?: 0L, categoryChartColor(cat))
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        // 無印風圓環圓餅圖
+        Box(
+            modifier = Modifier.size(124.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val strokePx = 22.dp.toPx()
+                val arcSize = Size(size.width - strokePx, size.height - strokePx)
+                val topLeft = Offset(strokePx / 2f, strokePx / 2f)
+
+                if (totalMs <= 0L) {
+                    drawArc(
+                        color = colors.softSurface,
+                        startAngle = 0f,
+                        sweepAngle = 360f,
+                        useCenter = false,
+                        topLeft = topLeft,
+                        size = arcSize,
+                        style = Stroke(width = strokePx, cap = StrokeCap.Butt)
+                    )
+                } else {
+                    var startAngle = -90f
+                    val nonZeroCount = slices.count { it.second > 0L }
+                    val gapAngle = if (nonZeroCount > 1) 1.5f else 0f
+
+                    slices.forEach { (_, ms, sliceColor) ->
+                        if (ms > 0L) {
+                            val rawSweep = (ms.toFloat() / totalMs.toFloat()) * 360f
+                            val sweep = (rawSweep - gapAngle).coerceAtLeast(1f)
+                            drawArc(
+                                color = sliceColor,
+                                startAngle = startAngle,
+                                sweepAngle = sweep,
+                                useCenter = false,
+                                topLeft = topLeft,
+                                size = arcSize,
+                                style = Stroke(width = strokePx, cap = StrokeCap.Butt)
+                            )
+                            startAngle += rawSweep
+                        }
+                    }
+                }
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    text = if (totalMs > 0L) "分類佔比" else "無紀錄",
+                    color = colors.inkMuted,
+                    fontSize = 10.sp
+                )
+                if (totalMs > 0L) {
+                    val entPct = ((slices.filter { it.first.isEntertainment }.sumOf { it.second } * 100L) / totalMs).toInt()
+                    Text(
+                        text = "娛樂 $entPct%",
+                        color = colors.inkPrimary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+
+        // 右側分類圖例（色點 + 名稱 + 百分比 + 時間）
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            slices.forEach { (cat, ms, sliceColor) ->
+                val pct = if (totalMs > 0L) ((ms * 100L) / totalMs).toInt() else 0
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .background(sliceColor, CircleShape)
+                        )
+                        Text(
+                            text = cat.label,
+                            color = colors.inkPrimary,
+                            fontSize = 12.sp
+                        )
+                    }
+                    Text(
+                        text = "$pct% · ${XueerDateUtils.formatDuration(ms)}",
+                        color = colors.inkSecondary,
+                        fontSize = 11.sp
+                    )
+                }
             }
         }
     }
