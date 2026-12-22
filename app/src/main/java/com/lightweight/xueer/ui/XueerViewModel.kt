@@ -1,8 +1,14 @@
 package com.lightweight.xueer.ui
 
 import android.app.Application
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.lightweight.xueer.ai.AiSettingsStore
+import com.lightweight.xueer.ai.GeminiVisionClient
 import com.lightweight.xueer.data.AppUsageTracker
 import com.lightweight.xueer.data.XueerRepository
 import com.lightweight.xueer.data.XueerSnapshot
@@ -55,8 +61,15 @@ data class XueerUiState(
     val customAppCategories: Map<String, AppUsageCategory> = emptyMap(),
     val dailyEntertainmentLimitMin: Int = 60,
 
+    // AI API Settings & Vision state
+    val aiApiKey: String = "",
+    val aiModel: String = AiSettingsStore.DEFAULT_MODEL,
+    val isAiProcessing: Boolean = false,
+    val aiProcessingLabel: String = "",
+
     val statusMessage: String? = null
 ) {
+    val hasAiApiKey: Boolean get() = aiApiKey.isNotBlank()
     val isSlotDialogOpen: Boolean get() = editingSlotDay != null && editingSlotPeriod != null
 
     val timetableSubjects: List<String>
@@ -103,10 +116,13 @@ data class XueerUiState(
 
 class XueerViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = XueerRepository(application)
+    private val aiSettings = AiSettingsStore(application)
     private val _uiState = MutableStateFlow(
         XueerUiState(
             accent = repository.loadAccent(),
-            hasUsagePermission = AppUsageTracker.hasUsagePermission(application)
+            hasUsagePermission = AppUsageTracker.hasUsagePermission(application),
+            aiApiKey = aiSettings.getApiKey(),
+            aiModel = aiSettings.getModel()
         )
     )
     val uiState: StateFlow<XueerUiState> = _uiState.asStateFlow()
@@ -149,6 +165,166 @@ class XueerViewModel(application: Application) : AndroidViewModel(application) {
     fun selectAccent(accent: SeriesAccent) {
         repository.saveAccent(accent)
         _uiState.update { it.copy(accent = accent, statusMessage = "已切換主題色") }
+    }
+
+    // --- AI Settings & Vision Actions ---
+
+    fun saveAiSettings(apiKey: String, model: String) {
+        aiSettings.save(apiKey, model)
+        val savedKey = aiSettings.getApiKey()
+        val savedModel = aiSettings.getModel()
+        _uiState.update {
+            it.copy(
+                aiApiKey = savedKey,
+                aiModel = savedModel,
+                statusMessage = if (savedKey.isNotBlank()) "已儲存 AI API 設定（$savedModel）" else "已清除 API Key"
+            )
+        }
+    }
+
+    fun analyzeTimetablePhoto(uri: Uri) {
+        val s = _uiState.value
+        if (s.isAiProcessing) return
+        if (s.aiApiKey.isBlank()) {
+            _uiState.update { it.copy(statusMessage = "請先點右上角 AI 圖示設定 Gemini API Key") }
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            _uiState.update {
+                it.copy(
+                    isAiProcessing = true,
+                    aiProcessingLabel = "AI 正在辨識課表照片…",
+                    statusMessage = null
+                )
+            }
+            val bitmap = decodeSampledBitmap(getApplication(), uri, maxDim = 1800)
+            if (bitmap == null) {
+                _uiState.update {
+                    it.copy(
+                        isAiProcessing = false,
+                        aiProcessingLabel = "",
+                        statusMessage = "無法讀取照片，請重新拍攝或選擇"
+                    )
+                }
+                return@launch
+            }
+            val result = try {
+                GeminiVisionClient.parseTimetableFromPhoto(
+                    apiKey = s.aiApiKey,
+                    model = s.aiModel,
+                    bitmap = bitmap
+                )
+            } finally {
+                bitmap.recycle()
+            }
+
+            result.fold(
+                onSuccess = { slots ->
+                    val newMap = slots.associateBy { it.key }
+                    _uiState.update {
+                        it.copy(
+                            timetable = newMap,
+                            isAiProcessing = false,
+                            aiProcessingLabel = "",
+                            statusMessage = "AI 已自動填入 ${slots.size} 節課表！"
+                        )
+                    }
+                    persistAsync()
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            isAiProcessing = false,
+                            aiProcessingLabel = "",
+                            statusMessage = err.message ?: "課表辨識失敗，請再試一次"
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun analyzeStudyEventsPhoto(uri: Uri) {
+        val s = _uiState.value
+        if (s.isAiProcessing) return
+        if (s.aiApiKey.isBlank()) {
+            _uiState.update { it.copy(statusMessage = "請先點右上角 AI 圖示設定 Gemini API Key") }
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            _uiState.update {
+                it.copy(
+                    isAiProcessing = true,
+                    aiProcessingLabel = "AI 正在辨識小考／作業公告…",
+                    statusMessage = null
+                )
+            }
+            val bitmap = decodeSampledBitmap(getApplication(), uri, maxDim = 1800)
+            if (bitmap == null) {
+                _uiState.update {
+                    it.copy(
+                        isAiProcessing = false,
+                        aiProcessingLabel = "",
+                        statusMessage = "無法讀取照片，請重新拍攝或選擇"
+                    )
+                }
+                return@launch
+            }
+            val result = try {
+                GeminiVisionClient.parseStudyEventsFromPhoto(
+                    apiKey = s.aiApiKey,
+                    model = s.aiModel,
+                    bitmap = bitmap,
+                    referenceDateKey = XueerDateUtils.todayDateKey()
+                )
+            } finally {
+                bitmap.recycle()
+            }
+
+            result.fold(
+                onSuccess = { newEvents ->
+                    val firstDate = newEvents.firstOrNull()?.dateKey ?: _uiState.value.selectedDateKey
+                    _uiState.update { cur ->
+                        cur.copy(
+                            events = newEvents + cur.events,
+                            selectedDateKey = firstDate,
+                            calendarMonth = CalendarMonth.fromDateKey(firstDate),
+                            isAiProcessing = false,
+                            aiProcessingLabel = "",
+                            statusMessage = "AI 已辨識並加入 ${newEvents.size} 筆小考／作業至日曆！"
+                        )
+                    }
+                    persistAsync()
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            isAiProcessing = false,
+                            aiProcessingLabel = "",
+                            statusMessage = err.message ?: "小考公告辨識失敗，請再試一次"
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    private fun decodeSampledBitmap(context: Context, uri: Uri, maxDim: Int): Bitmap? {
+        return runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null, bounds)
+            }
+            var sampleSize = 1
+            val maxSide = maxOf(bounds.outWidth, bounds.outHeight)
+            while (maxSide / (sampleSize * 2) >= maxDim) {
+                sampleSize *= 2
+            }
+            val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            context.contentResolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null, opts)
+            }
+        }.getOrNull()
     }
 
     // --- Tab 0: Timetable ---

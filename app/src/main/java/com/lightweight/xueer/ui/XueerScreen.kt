@@ -1,10 +1,16 @@
 package com.lightweight.xueer.ui
 
+import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.core.content.FileProvider
+import java.io.File
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -29,6 +35,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.ChevronRight
@@ -37,8 +45,10 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.EventNote
 import androidx.compose.material.icons.outlined.HourglassTop
 import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -88,6 +98,7 @@ import com.lightweight.xueer.model.XueerDateUtils
 import com.lightweight.xueer.ui.components.SeriesAlertDialog
 import com.lightweight.xueer.ui.components.SeriesFilterChipRow
 import com.lightweight.xueer.ui.components.SeriesHeader
+import com.lightweight.xueer.ui.components.SeriesOutlinedButton
 import com.lightweight.xueer.ui.components.SeriesPrimaryButton
 import com.lightweight.xueer.ui.components.SeriesSectionCard
 import com.lightweight.xueer.ui.components.SeriesSplashOverlay
@@ -99,16 +110,71 @@ import com.lightweight.xueer.ui.theme.SeriesDimens
 import com.lightweight.xueer.ui.theme.SeriesShapes
 import com.lightweight.xueer.ui.theme.SeriesTheme
 
+private enum class AiCaptureTarget {
+    TIMETABLE,
+    STUDY_EVENTS
+}
+
+private fun createTempCameraUri(context: Context): Uri {
+    val dir = File(context.cacheDir, "camera").apply { mkdirs() }
+    val file = File(dir, "capture_${System.currentTimeMillis()}.jpg")
+    return FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+}
+
 @Composable
 fun XueerScreen(viewModel: XueerViewModel) {
     val state by viewModel.uiState.collectAsState()
     val colors = SeriesTheme.colors
+    val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
     var showSplash by remember { mutableStateOf(true) }
     var showThemeDialog by remember { mutableStateOf(false) }
+    var showAiSettingsDialog by remember { mutableStateOf(false) }
     var showLimitDialog by remember { mutableStateOf(false) }
     var recategorizeTarget by remember { mutableStateOf<AppUsageEntry?>(null) }
+
+    var pendingCaptureTarget by remember { mutableStateOf<AiCaptureTarget?>(null) }
+    var activeCaptureTarget by remember { mutableStateOf<AiCaptureTarget?>(null) }
+    var tempCameraUri by remember { mutableStateOf<Uri?>(null) }
+
+    fun dispatchPickedImage(uri: Uri) {
+        when (activeCaptureTarget) {
+            AiCaptureTarget.TIMETABLE -> viewModel.analyzeTimetablePhoto(uri)
+            AiCaptureTarget.STUDY_EVENTS -> viewModel.analyzeStudyEventsPhoto(uri)
+            null -> Unit
+        }
+        activeCaptureTarget = null
+    }
+
+    val takePictureLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { success ->
+        val uri = tempCameraUri
+        if (success && uri != null) {
+            dispatchPickedImage(uri)
+        } else {
+            activeCaptureTarget = null
+        }
+    }
+
+    val pickGalleryLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            dispatchPickedImage(uri)
+        } else {
+            activeCaptureTarget = null
+        }
+    }
+
+    fun requestAiCapture(target: AiCaptureTarget) {
+        if (!state.hasAiApiKey) {
+            showAiSettingsDialog = true
+        } else {
+            pendingCaptureTarget = target
+        }
+    }
 
     // 每次從系統設定頁返回時自動重新檢查使用權限與讀取時長
     DisposableEffect(lifecycleOwner) {
@@ -157,6 +223,17 @@ fun XueerScreen(viewModel: XueerViewModel) {
             SeriesHeader(
                 trailing = {
                     IconButton(
+                        onClick = { showAiSettingsDialog = true },
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.AutoAwesome,
+                            contentDescription = "AI API 設定",
+                            tint = if (state.hasAiApiKey) colors.accent else colors.inkSecondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    IconButton(
                         onClick = { showThemeDialog = true },
                         modifier = Modifier.size(36.dp)
                     ) {
@@ -181,9 +258,32 @@ fun XueerScreen(viewModel: XueerViewModel) {
                 onSelect = viewModel::selectTab
             )
 
-            state.statusMessage?.let { msg ->
+            if (state.isAiProcessing) {
                 Spacer(modifier = Modifier.height(8.dp))
-                SeriesStatusBanner(message = msg)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.accentSoft, SeriesShapes.Badge)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = colors.accent
+                    )
+                    Text(
+                        text = state.aiProcessingLabel.ifBlank { "AI 辨識中…" },
+                        color = colors.accent,
+                        fontSize = 12.sp
+                    )
+                }
+            } else {
+                state.statusMessage?.let { msg ->
+                    Spacer(modifier = Modifier.height(8.dp))
+                    SeriesStatusBanner(message = msg)
+                }
             }
 
             Spacer(modifier = Modifier.height(10.dp))
@@ -191,7 +291,9 @@ fun XueerScreen(viewModel: XueerViewModel) {
             when (state.activeTab) {
                 0 -> TimetableTab(
                     timetable = state.timetable,
-                    onClickSlot = viewModel::openSlotEditor
+                    isAiProcessing = state.isAiProcessing,
+                    onClickSlot = viewModel::openSlotEditor,
+                    onAiScanTimetable = { requestAiCapture(AiCaptureTarget.TIMETABLE) }
                 )
                 1 -> StudyCalendarTab(
                     state = state,
@@ -201,7 +303,8 @@ fun XueerScreen(viewModel: XueerViewModel) {
                     onSelectDate = viewModel::selectCalendarDate,
                     onToggleDone = viewModel::toggleEventDone,
                     onEditEvent = viewModel::openEditEventDialog,
-                    onDeleteEvent = viewModel::deleteEvent
+                    onDeleteEvent = viewModel::deleteEvent,
+                    onAiScanExam = { requestAiCapture(AiCaptureTarget.STUDY_EVENTS) }
                 )
                 else -> AppUsageTab(
                     state = state,
@@ -377,6 +480,90 @@ fun XueerScreen(viewModel: XueerViewModel) {
         }
     }
 
+    // AI API 設定視窗
+    if (showAiSettingsDialog) {
+        var draftKey by remember(state.aiApiKey) { mutableStateOf(state.aiApiKey) }
+        var draftModel by remember(state.aiModel) { mutableStateOf(state.aiModel) }
+        SeriesAlertDialog(
+            title = "AI 拍照辨識設定（Gemini）",
+            icon = Icons.Outlined.AutoAwesome,
+            confirmText = "儲存",
+            dismissText = "取消",
+            onConfirm = {
+                viewModel.saveAiSettings(draftKey, draftModel)
+                showAiSettingsDialog = false
+            },
+            onDismiss = { showAiSettingsDialog = false }
+        ) {
+            Text(
+                text = "填入 Google AI Studio 的 Gemini API Key（可沿用《再題 ZAITI》同一組 Key），即可使用「拍課表自動填入」與「拍小考公告加入日曆」：",
+                color = colors.inkSecondary,
+                fontSize = 12.sp,
+                lineHeight = 18.sp
+            )
+            OutlinedTextField(
+                value = draftKey,
+                onValueChange = { draftKey = it },
+                label = { Text("Gemini API Key") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = draftModel,
+                onValueChange = { draftModel = it },
+                label = { Text("模型名稱（預設 gemini-2.5-flash）") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+    }
+
+    // 選擇拍照或從相簿匯入
+    pendingCaptureTarget?.let { target ->
+        val titleText = if (target == AiCaptureTarget.TIMETABLE) "AI 拍課表自動填入" else "AI 拍小考／作業加入日曆"
+        val descText = if (target == AiCaptureTarget.TIMETABLE) {
+            "拍攝或選取課表照片，AI 會自動辨識週一～週五第 1～8 節並填入課表："
+        } else {
+            "拍攝黑板小考公告、考程表或聯絡簿，AI 會自動辨識日期與科目並加入日曆："
+        }
+        SeriesAlertDialog(
+            title = titleText,
+            icon = Icons.Outlined.CameraAlt,
+            confirmText = "關閉",
+            dismissText = "取消",
+            onConfirm = { pendingCaptureTarget = null },
+            onDismiss = { pendingCaptureTarget = null }
+        ) {
+            Text(
+                text = descText,
+                color = colors.inkSecondary,
+                fontSize = 12.sp,
+                lineHeight = 18.sp
+            )
+            SeriesPrimaryButton(
+                text = "立即拍照",
+                icon = Icons.Outlined.CameraAlt,
+                onClick = {
+                    pendingCaptureTarget = null
+                    activeCaptureTarget = target
+                    val uri = createTempCameraUri(context)
+                    tempCameraUri = uri
+                    takePictureLauncher.launch(uri)
+                }
+            )
+            SeriesOutlinedButton(
+                text = "從相簿選取照片",
+                icon = Icons.Outlined.PhotoLibrary,
+                accentBorder = true,
+                onClick = {
+                    pendingCaptureTarget = null
+                    activeCaptureTarget = target
+                    pickGalleryLauncher.launch("image/*")
+                }
+            )
+        }
+    }
+
     // 主題色切換
     if (showThemeDialog) {
         SeriesAlertDialog(
@@ -431,7 +618,9 @@ fun XueerScreen(viewModel: XueerViewModel) {
 @Composable
 private fun TimetableTab(
     timetable: Map<String, TimetableSlot>,
-    onClickSlot: (dayOfWeek: Int, period: Int) -> Unit
+    isAiProcessing: Boolean,
+    onClickSlot: (dayOfWeek: Int, period: Int) -> Unit,
+    onAiScanTimetable: () -> Unit
 ) {
     val colors = SeriesTheme.colors
     var todayDay by remember { mutableIntStateOf(XueerDateUtils.currentSchoolDayOfWeek()) }
@@ -635,9 +824,17 @@ private fun TimetableTab(
             }
         }
 
+        Spacer(modifier = Modifier.height(10.dp))
+        SeriesOutlinedButton(
+            text = "AI 拍課表自動填入",
+            icon = Icons.Outlined.CameraAlt,
+            accentBorder = true,
+            enabled = !isAiProcessing,
+            onClick = onAiScanTimetable
+        )
         Spacer(modifier = Modifier.height(8.dp))
         Text(
-            text = "點任一格子可編輯科目、教室或備忘（上課中節次自動亮色標註）",
+            text = "點任一格子可手動編輯科目或留空（上課中節次自動亮色標註）",
             color = colors.inkMuted,
             fontSize = 11.sp,
             textAlign = TextAlign.Center,
@@ -658,7 +855,8 @@ private fun StudyCalendarTab(
     onSelectDate: (String) -> Unit,
     onToggleDone: (String) -> Unit,
     onEditEvent: (StudyEvent) -> Unit,
-    onDeleteEvent: (String) -> Unit
+    onDeleteEvent: (String) -> Unit,
+    onAiScanExam: () -> Unit
 ) {
     val colors = SeriesTheme.colors
     val todayKey = remember { XueerDateUtils.todayDateKey() }
@@ -699,15 +897,37 @@ private fun StudyCalendarTab(
                 )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                         Box(modifier = Modifier.size(6.dp).background(colors.warning, CircleShape))
                         Text("考試", color = colors.inkMuted, fontSize = 10.sp)
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                         Box(modifier = Modifier.size(6.dp).background(colors.accent, CircleShape))
                         Text("作業", color = colors.inkMuted, fontSize = 10.sp)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .background(colors.accentSoft, SeriesShapes.Badge)
+                            .border(SeriesDimens.HairlineWidth, colors.accent.copy(alpha = 0.35f), SeriesShapes.Badge)
+                            .clickable(enabled = !state.isAiProcessing) { onAiScanExam() }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.CameraAlt,
+                            contentDescription = null,
+                            tint = colors.accent,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = "AI 拍小考",
+                            color = colors.accent,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium
+                        )
                     }
                 }
             }
