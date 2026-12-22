@@ -1,0 +1,79 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Flagpole & small banner -->
+    <path
+        android:pathData="M54,23 L54,31"
+        android:strokeColor="#3B5249"
+        android:strokeWidth="2.2"
+        android:strokeLineCap="round" />
+    <path
+        android:fillColor="#3B5249"
+        android:pathData="M54,23.5 L61,26 L54,28.5 Z" />
+
+    <!-- Left and right school wings -->
+    <path
+        android:fillColor="#3B5249"
+        android:pathData="M25,52 L42,52 L42,76 L25,76 Z" />
+    <path
+        android:fillColor="#3B5249"
+        android:pathData="M66,52 L83,52 L83,76 L66,76 Z" />
+
+    <!-- Wing roof overhangs -->
+    <path
+        android:pathData="M23,52 L42,52 M66,52 L85,52"
+        android:strokeColor="#3B5249"
+        android:strokeWidth="2.6"
+        android:strokeLineCap="round" />
+
+    <!-- Center clock tower body -->
+    <path
+        android:fillColor="#3B5249"
+        android:pathData="M41,42 L67,42 L67,76 L41,76 Z" />
+
+    <!-- Center pitched gable roof -->
+    <path
+        android:fillColor="#3B5249"
+        android:pathData="M38,43 L54,30 L70,43 Z" />
+
+    <!-- School clock circle -->
+    <path
+        android:fillColor="#F8F7F4"
+        android:pathData="M54,44.5 m-4.5,0 a4.5,4.5 0 1,0 9,0 a4.5,4.5 0 1,0 -9,0" />
+    <!-- Clock hands -->
+    <path
+        android:pathData="M54,44.5 L54,41.8 M54,44.5 L56.4,44.5"
+        android:strokeColor="#3B5249"
+        android:strokeWidth="1.4"
+        android:strokeLineCap="round" />
+
+    <!-- Center upper windows -->
+    <path
+        android:fillColor="#F8F7F4"
+        android:pathData="M46,53 L51,53 L51,58 L46,58 Z M57,53 L62,53 L62,58 L57,58 Z" />
+
+    <!-- Main entrance door -->
+    <path
+        android:fillColor="#F8F7F4"
+        android:pathData="M49.5,64 L58.5,64 L58.5,76 L49.5,76 Z" />
+
+    <!-- Left wing windows -->
+    <path
+        android:fillColor="#F8F7F4"
+        android:pathData="M29,57 L33.5,57 L33.5,62 L29,62 Z M35.5,57 L39.5,57 L39.5,62 L35.5,62 Z M29,65.5 L33.5,65.5 L33.5,70.5 L29,70.5 Z M35.5,65.5 L39.5,65.5 L39.5,70.5 L35.5,70.5 Z" />
+
+    <!-- Right wing windows -->
+    <path
+        android:fillColor="#F8F7F4"
+        android:pathData="M68.5,57 L72.5,57 L72.5,62 L68.5,62 Z M74.5,57 L79,57 L79,62 L74.5,62 Z M68.5,65.5 L72.5,65.5 L72.5,70.5 L68.5,70.5 Z M74.5,65.5 L79,65.5 L79,70.5 L74.5,70.5 Z" />
+
+    <!-- Ground baseline -->
+    <path
+        android:pathData="M21,76.5 L87,76.5"
+        android:strokeColor="#3B5249"
+        android:strokeWidth="2.4"
+        android:strokeLineCap="round" />
+</vector>

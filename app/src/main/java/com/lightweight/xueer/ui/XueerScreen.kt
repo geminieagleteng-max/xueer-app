@@ -1,0 +1,1340 @@
+package com.lightweight.xueer.ui
+
+import android.content.Intent
+import android.provider.Settings
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.ChevronLeft
+import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.EventNote
+import androidx.compose.material.icons.outlined.HourglassTop
+import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import com.lightweight.xueer.model.AppUsageCategory
+import com.lightweight.xueer.model.AppUsageEntry
+import com.lightweight.xueer.model.CalendarMonth
+import com.lightweight.xueer.model.HighSchoolPeriods
+import com.lightweight.xueer.model.StudyEvent
+import com.lightweight.xueer.model.StudyEventType
+import com.lightweight.xueer.model.TimetableSlot
+import com.lightweight.xueer.model.UsageRange
+import com.lightweight.xueer.model.XueerDateUtils
+import com.lightweight.xueer.ui.components.SeriesAlertDialog
+import com.lightweight.xueer.ui.components.SeriesFilterChipRow
+import com.lightweight.xueer.ui.components.SeriesHeader
+import com.lightweight.xueer.ui.components.SeriesPrimaryButton
+import com.lightweight.xueer.ui.components.SeriesSectionCard
+import com.lightweight.xueer.ui.components.SeriesSplashOverlay
+import com.lightweight.xueer.ui.components.SeriesStatusBanner
+import com.lightweight.xueer.ui.components.SeriesTabSwitcher
+import com.lightweight.xueer.ui.components.SeriesTag
+import com.lightweight.xueer.ui.theme.SeriesAccent
+import com.lightweight.xueer.ui.theme.SeriesDimens
+import com.lightweight.xueer.ui.theme.SeriesShapes
+import com.lightweight.xueer.ui.theme.SeriesTheme
+
+@Composable
+fun XueerScreen(viewModel: XueerViewModel) {
+    val state by viewModel.uiState.collectAsState()
+    val colors = SeriesTheme.colors
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    var showSplash by remember { mutableStateOf(true) }
+    var showThemeDialog by remember { mutableStateOf(false) }
+    var showLimitDialog by remember { mutableStateOf(false) }
+    var recategorizeTarget by remember { mutableStateOf<AppUsageEntry?>(null) }
+
+    // 每次從系統設定頁返回時自動重新檢查使用權限與讀取時長
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshUsageStats()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    Scaffold(
+        containerColor = colors.paperBg,
+        floatingActionButton = {
+            if (state.activeTab == 1) {
+                Box(
+                    modifier = Modifier
+                        .navigationBarsPadding()
+                        .size(56.dp)
+                        .shadow(elevation = 4.dp, shape = CircleShape)
+                        .clip(CircleShape)
+                        .background(colors.accent, CircleShape)
+                        .clickable { viewModel.openNewEventDialog() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Add,
+                        contentDescription = "新增作業或考試",
+                        tint = Color.White,
+                        modifier = Modifier.size(26.dp)
+                    )
+                }
+            }
+        }
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(innerPadding)
+                .padding(horizontal = SeriesDimens.ScreenHorizontalPadding)
+        ) {
+            Spacer(modifier = Modifier.height(6.dp))
+            SeriesHeader(
+                trailing = {
+                    IconButton(
+                        onClick = { showThemeDialog = true },
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Palette,
+                            contentDescription = "切換主題色",
+                            tint = colors.inkSecondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+
+            SeriesTabSwitcher(
+                tabs = listOf(
+                    "課表",
+                    if (state.pendingEventsCount > 0) "日曆 (${state.pendingEventsCount})" else "日曆",
+                    "使用時間"
+                ),
+                selectedIndex = state.activeTab,
+                onSelect = viewModel::selectTab
+            )
+
+            state.statusMessage?.let { msg ->
+                Spacer(modifier = Modifier.height(8.dp))
+                SeriesStatusBanner(message = msg)
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            when (state.activeTab) {
+                0 -> TimetableTab(
+                    timetable = state.timetable,
+                    onClickSlot = viewModel::openSlotEditor
+                )
+                1 -> StudyCalendarTab(
+                    state = state,
+                    onPrevMonth = viewModel::prevCalendarMonth,
+                    onNextMonth = viewModel::nextCalendarMonth,
+                    onJumpToday = viewModel::jumpToToday,
+                    onSelectDate = viewModel::selectCalendarDate,
+                    onToggleDone = viewModel::toggleEventDone,
+                    onEditEvent = viewModel::openEditEventDialog,
+                    onDeleteEvent = viewModel::deleteEvent
+                )
+                else -> AppUsageTab(
+                    state = state,
+                    onSelectRange = viewModel::setUsageRange,
+                    onSelectCategoryFilter = viewModel::setUsageCategoryFilter,
+                    onRefresh = viewModel::refreshUsageStats,
+                    onOpenLimitDialog = { showLimitDialog = true },
+                    onClickApp = { recategorizeTarget = it }
+                )
+            }
+        }
+    }
+
+    // 編輯課表格子
+    if (state.isSlotDialogOpen) {
+        val day = state.editingSlotDay ?: 1
+        val period = state.editingSlotPeriod ?: 1
+        val hasExisting = state.timetable.containsKey(TimetableSlot.slotKey(day, period))
+        val dayLabel = HighSchoolPeriods.dayLabels.getOrElse(day - 1) { "一" }
+
+        SeriesAlertDialog(
+            title = "週$dayLabel · 第 $period 節",
+            icon = Icons.Outlined.Edit,
+            confirmText = "儲存",
+            dismissText = "取消",
+            onConfirm = viewModel::saveSlotEdit,
+            onDismiss = viewModel::closeSlotEditor
+        ) {
+            OutlinedTextField(
+                value = state.draftSlotSubject,
+                onValueChange = viewModel::updateDraftSlotSubject,
+                label = { Text("科目名稱（留空即清除）") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = state.draftSlotRoom,
+                onValueChange = viewModel::updateDraftSlotRoom,
+                label = { Text("教室／老師（選填）") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = state.draftSlotNote,
+                onValueChange = viewModel::updateDraftSlotNote,
+                label = { Text("課堂備忘（選填）") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            if (hasExisting) {
+                TextButton(
+                    onClick = viewModel::clearSlot,
+                    contentPadding = PaddingValues(0.dp)
+                ) {
+                    Text("清空這一節課", color = colors.warning, fontSize = 12.sp)
+                }
+            }
+        }
+    }
+
+    // 新增／編輯作業與考試
+    if (state.isEventDialogOpen) {
+        StudyEventDialog(
+            isEditing = state.editingEventId != null,
+            dateKey = state.draftEventDateKey,
+            title = state.draftEventTitle,
+            subject = state.draftEventSubject,
+            type = state.draftEventType,
+            note = state.draftEventNote,
+            suggestedSubjects = state.timetableSubjects,
+            onTitleChange = viewModel::updateDraftEventTitle,
+            onSubjectChange = viewModel::updateDraftEventSubject,
+            onTypeChange = viewModel::updateDraftEventType,
+            onNoteChange = viewModel::updateDraftEventNote,
+            onSave = viewModel::saveDraftEvent,
+            onDismiss = viewModel::closeEventDialog
+        )
+    }
+
+    // 調整每日娛樂上限
+    if (showLimitDialog) {
+        val options = listOf(30, 45, 60, 90, 120, 180)
+        SeriesAlertDialog(
+            title = "每日娛樂時間上限",
+            icon = Icons.Outlined.Tune,
+            confirmText = "完成",
+            dismissText = "關閉",
+            onConfirm = { showLimitDialog = false },
+            onDismiss = { showLimitDialog = false }
+        ) {
+            Text(
+                text = "計算「社群＋影音遊戲」的每日總時長，超過上限會以臙脂紅提醒：",
+                color = colors.inkSecondary,
+                fontSize = 12.sp,
+                lineHeight = 18.sp
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                options.forEach { mins ->
+                    FilterChip(
+                        selected = state.dailyEntertainmentLimitMin == mins,
+                        onClick = { viewModel.updateDailyEntertainmentLimit(mins) },
+                        label = { Text("${mins} 分", fontSize = 12.sp) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = colors.accentSoft,
+                            selectedLabelColor = colors.accent
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    // 重新指派單一 App 分類
+    recategorizeTarget?.let { target ->
+        SeriesAlertDialog(
+            title = target.appName,
+            icon = Icons.Outlined.HourglassTop,
+            confirmText = "關閉",
+            dismissText = "取消",
+            onConfirm = { recategorizeTarget = null },
+            onDismiss = { recategorizeTarget = null }
+        ) {
+            Text(
+                text = "選擇這個 App 的分類（系統會自動記憶）：",
+                color = colors.inkSecondary,
+                fontSize = 12.sp
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                AppUsageCategory.entries.forEach { cat ->
+                    val selected = target.category == cat
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                if (selected) colors.accentSoft else colors.paperBg,
+                                SeriesShapes.Badge
+                            )
+                            .border(
+                                SeriesDimens.HairlineWidth,
+                                if (selected) colors.accent else colors.hairline,
+                                SeriesShapes.Badge
+                            )
+                            .clickable {
+                                viewModel.updateAppCategory(target.packageName, cat)
+                                recategorizeTarget = null
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = cat.label + if (cat.isEntertainment) "（計入娛樂上限）" else "",
+                            color = if (selected) colors.accent else colors.inkPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                        )
+                        if (selected) {
+                            Icon(
+                                imageVector = Icons.Outlined.Check,
+                                contentDescription = null,
+                                tint = colors.accent,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 主題色切換
+    if (showThemeDialog) {
+        SeriesAlertDialog(
+            title = "切換系列印章色",
+            icon = Icons.Outlined.Palette,
+            confirmText = "完成",
+            dismissText = "關閉",
+            onConfirm = { showThemeDialog = false },
+            onDismiss = { showThemeDialog = false }
+        ) {
+            Text(
+                text = "選擇一款無印日式印章色作為《學而 XUEER》的主題色：",
+                color = colors.inkSecondary,
+                fontSize = 12.sp
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SeriesAccent.entries.forEach { accent ->
+                    val selected = accent == state.accent
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(36.dp)
+                            .background(accent.primary, SeriesShapes.Badge)
+                            .border(
+                                width = if (selected) 2.dp else 1.dp,
+                                color = if (selected) colors.inkPrimary else colors.hairline,
+                                shape = SeriesShapes.Badge
+                            )
+                            .clickable { viewModel.selectAccent(accent) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (selected) {
+                            Text("✓", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    SeriesSplashOverlay(
+        visible = showSplash,
+        onFinished = { showSplash = false }
+    )
+}
+
+// ==================== Tab 0: 整週課表 ====================
+
+@Composable
+private fun TimetableTab(
+    timetable: Map<String, TimetableSlot>,
+    onClickSlot: (dayOfWeek: Int, period: Int) -> Unit
+) {
+    val colors = SeriesTheme.colors
+    val todayDay = remember { XueerDateUtils.currentSchoolDayOfWeek() }
+    val currentPeriod = remember { XueerDateUtils.currentPeriodNumber() }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(colors.cardBg, SeriesShapes.Card)
+                .border(SeriesDimens.HairlineWidth, colors.hairline, SeriesShapes.Card)
+        ) {
+            // 星期標頭列
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.softSurface)
+                    .height(34.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier.width(38.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("節", color = colors.inkMuted, fontSize = 11.sp)
+                }
+                HighSchoolPeriods.dayLabels.forEachIndexed { idx, label ->
+                    val dayNum = idx + 1
+                    val isToday = dayNum == todayDay
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .background(if (isToday) colors.accentSoft else Color.Transparent),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "週$label",
+                            color = if (isToday) colors.accent else colors.inkSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = if (isToday) FontWeight.SemiBold else FontWeight.Medium
+                        )
+                    }
+                }
+            }
+
+            // 第 1 ~ 8 節（第 8 節常態留空，但同樣可點選填入）
+            HighSchoolPeriods.list.forEach { period ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(SeriesDimens.HairlineWidth)
+                        .background(colors.hairline)
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(58.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    // 節次與時間
+                    Column(
+                        modifier = Modifier
+                            .width(38.dp)
+                            .fillMaxHeight()
+                            .background(colors.paperBg),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Text(
+                            text = period.number.toString(),
+                            color = if (period.number == currentPeriod) colors.accent else colors.inkPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = if (period.number == currentPeriod) FontWeight.Bold else FontWeight.Medium
+                        )
+                        Text(
+                            text = period.startText,
+                            color = colors.inkMuted,
+                            fontSize = 8.sp
+                        )
+                    }
+
+                    for (day in 1..5) {
+                        Box(
+                            modifier = Modifier
+                                .width(SeriesDimens.HairlineWidth)
+                                .fillMaxHeight()
+                                .background(colors.hairline)
+                        )
+                        val slot = timetable[TimetableSlot.slotKey(day, period.number)]
+                        val isNow = day == todayDay && period.number == currentPeriod
+                        val isTodayCol = day == todayDay
+
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .background(
+                                    when {
+                                        isNow -> colors.accentSoft
+                                        isTodayCol -> colors.paperBg.copy(alpha = 0.65f)
+                                        period.number == 8 && slot == null -> colors.paperBg.copy(alpha = 0.4f)
+                                        else -> colors.cardBg
+                                    }
+                                )
+                                .then(
+                                    if (isNow) {
+                                        Modifier.border(1.5.dp, colors.accent)
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                                .clickable { onClickSlot(day, period.number) }
+                                .padding(horizontal = 3.dp, vertical = 4.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (slot != null) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
+                                ) {
+                                    Text(
+                                        text = slot.subject,
+                                        color = if (isNow) colors.accent else colors.inkPrimary,
+                                        fontSize = 12.sp,
+                                        fontWeight = if (isNow) FontWeight.SemiBold else FontWeight.Medium,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        lineHeight = 14.sp
+                                    )
+                                    if (slot.room.isNotBlank()) {
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Text(
+                                            text = slot.room,
+                                            color = colors.inkMuted,
+                                            fontSize = 9.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = "點任一格子可編輯科目、教室或備忘（第 8 節常態留空）",
+            color = colors.inkMuted,
+            fontSize = 11.sp,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Spacer(modifier = Modifier.height(16.dp))
+    }
+}
+
+// ==================== Tab 1: 作業與考試日曆 ====================
+
+@Composable
+private fun StudyCalendarTab(
+    state: XueerUiState,
+    onPrevMonth: () -> Unit,
+    onNextMonth: () -> Unit,
+    onJumpToday: () -> Unit,
+    onSelectDate: (String) -> Unit,
+    onToggleDone: (String) -> Unit,
+    onEditEvent: (StudyEvent) -> Unit,
+    onDeleteEvent: (String) -> Unit
+) {
+    val colors = SeriesTheme.colors
+    val todayKey = remember { XueerDateUtils.todayDateKey() }
+    val dayEvents = state.eventsForSelectedDate
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        contentPadding = PaddingValues(bottom = 86.dp)
+    ) {
+        item {
+            StudyMonthCalendarCard(
+                month = state.calendarMonth,
+                selectedDateKey = state.selectedDateKey,
+                todayDateKey = todayKey,
+                examDates = state.examDates,
+                homeworkDates = state.homeworkDates,
+                onPrevMonth = onPrevMonth,
+                onNextMonth = onNextMonth,
+                onJumpToday = onJumpToday,
+                onSelectDate = onSelectDate
+            )
+        }
+
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = XueerDateUtils.formatDisplayDate(state.selectedDateKey),
+                    color = colors.inkPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Box(modifier = Modifier.size(6.dp).background(colors.warning, CircleShape))
+                        Text("考試", color = colors.inkMuted, fontSize = 10.sp)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Box(modifier = Modifier.size(6.dp).background(colors.accent, CircleShape))
+                        Text("作業", color = colors.inkMuted, fontSize = 10.sp)
+                    }
+                }
+            }
+        }
+
+        if (dayEvents.isEmpty()) {
+            item {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 28.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "這天沒有作業或考試，點右下角 ＋ 新增",
+                        color = colors.inkMuted,
+                        fontSize = 12.sp
+                    )
+                }
+            }
+        } else {
+            items(dayEvents, key = { it.id }) { ev ->
+                StudyEventRow(
+                    event = ev,
+                    onToggleDone = { onToggleDone(ev.id) },
+                    onEdit = { onEditEvent(ev) },
+                    onDelete = { onDeleteEvent(ev.id) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StudyMonthCalendarCard(
+    month: CalendarMonth,
+    selectedDateKey: String,
+    todayDateKey: String,
+    examDates: Set<String>,
+    homeworkDates: Set<String>,
+    onPrevMonth: () -> Unit,
+    onNextMonth: () -> Unit,
+    onJumpToday: () -> Unit,
+    onSelectDate: (String) -> Unit
+) {
+    val colors = SeriesTheme.colors
+    val weekdays = listOf("日", "一", "二", "三", "四", "五", "六")
+    val offset = month.firstDayOfWeekOffset()
+    val daysInMonth = month.daysInMonth()
+    val totalCells = ((offset + daysInMonth + 6) / 7) * 7
+    val rowCount = totalCells / 7
+    val isCurrentMonthAndToday = month == CalendarMonth.current() && selectedDateKey == todayDateKey
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.cardBg, SeriesShapes.Card)
+            .border(SeriesDimens.HairlineWidth, colors.hairline, SeriesShapes.Card)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            IconButton(onClick = onPrevMonth, modifier = Modifier.size(32.dp)) {
+                Icon(Icons.Outlined.ChevronLeft, contentDescription = "上個月", tint = colors.inkPrimary)
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = month.label(),
+                    color = colors.inkPrimary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    letterSpacing = 1.sp
+                )
+                if (!isCurrentMonthAndToday) {
+                    Box(
+                        modifier = Modifier
+                            .background(colors.accentSoft, SeriesShapes.MicroTag)
+                            .clickable { onJumpToday() }
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text("今天", color = colors.accent, fontSize = 10.sp, fontWeight = FontWeight.Medium)
+                    }
+                }
+            }
+            IconButton(onClick = onNextMonth, modifier = Modifier.size(32.dp)) {
+                Icon(Icons.Outlined.ChevronRight, contentDescription = "下個月", tint = colors.inkPrimary)
+            }
+        }
+
+        Row(modifier = Modifier.fillMaxWidth()) {
+            weekdays.forEachIndexed { idx, label ->
+                Text(
+                    text = label,
+                    color = if (idx == 0 || idx == 6) colors.accent.copy(alpha = 0.7f) else colors.inkMuted,
+                    fontSize = 11.sp,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(SeriesDimens.HairlineWidth)
+                .background(colors.hairline)
+        )
+
+        for (row in 0 until rowCount) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                for (col in 0 until 7) {
+                    val day = row * 7 + col - offset + 1
+                    if (day !in 1..daysInMonth) {
+                        Spacer(modifier = Modifier.weight(1f).height(40.dp))
+                    } else {
+                        val dateKey = XueerDateUtils.dateKeyOf(month.year, month.month, day)
+                        val isSelected = dateKey == selectedDateKey
+                        val isToday = dateKey == todayDateKey
+                        val hasExam = examDates.contains(dateKey)
+                        val hasHw = homeworkDates.contains(dateKey)
+
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(40.dp)
+                                .background(
+                                    color = when {
+                                        isSelected -> colors.accent
+                                        isToday -> colors.accentSoft
+                                        else -> Color.Transparent
+                                    },
+                                    shape = SeriesShapes.Badge
+                                )
+                                .then(
+                                    if (isToday && !isSelected) {
+                                        Modifier.border(
+                                            SeriesDimens.HairlineWidth,
+                                            colors.accent.copy(alpha = 0.45f),
+                                            SeriesShapes.Badge
+                                        )
+                                    } else Modifier
+                                )
+                                .clickable { onSelectDate(dateKey) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                Text(
+                                    text = day.toString(),
+                                    color = when {
+                                        isSelected -> Color.White
+                                        isToday -> colors.accent
+                                        else -> colors.inkPrimary
+                                    },
+                                    fontSize = 13.sp,
+                                    fontWeight = if (isSelected || isToday) FontWeight.SemiBold else FontWeight.Normal
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    if (hasExam) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(4.dp)
+                                                .background(
+                                                    if (isSelected) Color.White else colors.warning,
+                                                    CircleShape
+                                                )
+                                        )
+                                    }
+                                    if (hasHw) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(4.dp)
+                                                .background(
+                                                    if (isSelected) Color.White.copy(alpha = 0.85f) else colors.accent,
+                                                    CircleShape
+                                                )
+                                        )
+                                    }
+                                    if (!hasExam && !hasHw) {
+                                        Spacer(modifier = Modifier.size(4.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StudyEventRow(
+    event: StudyEvent,
+    onToggleDone: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val colors = SeriesTheme.colors
+    val badgeBg = if (event.type.isExam) colors.warningSoft else colors.accentSoft
+    val badgeFg = if (event.type.isExam) colors.warning else colors.accent
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(if (event.isDone) colors.paperBg else colors.cardBg, SeriesShapes.Card)
+            .border(SeriesDimens.HairlineWidth, colors.hairline, SeriesShapes.Card)
+            .clickable { onEdit() }
+            .padding(horizontal = 12.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(20.dp)
+                .background(
+                    if (event.isDone) colors.accent else colors.cardBg,
+                    SeriesShapes.Badge
+                )
+                .border(
+                    width = 1.5.dp,
+                    color = if (event.isDone) colors.accent else colors.inkMuted,
+                    shape = SeriesShapes.Badge
+                )
+                .clickable { onToggleDone() },
+            contentAlignment = Alignment.Center
+        ) {
+            if (event.isDone) {
+                Icon(
+                    imageVector = Icons.Outlined.Check,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .background(badgeBg, SeriesShapes.MicroTag)
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = event.type.label,
+                        color = badgeFg,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+                if (event.subject.isNotBlank()) {
+                    SeriesTag(text = event.subject)
+                }
+            }
+            Text(
+                text = event.title,
+                color = if (event.isDone) colors.inkMuted else colors.inkPrimary,
+                fontSize = 14.sp,
+                textDecoration = if (event.isDone) TextDecoration.LineThrough else TextDecoration.None
+            )
+            if (event.note.isNotBlank()) {
+                Text(
+                    text = event.note,
+                    color = colors.inkMuted,
+                    fontSize = 11.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        IconButton(onClick = onDelete, modifier = Modifier.size(30.dp)) {
+            Icon(
+                imageVector = Icons.Outlined.Close,
+                contentDescription = "刪除",
+                tint = colors.inkMuted,
+                modifier = Modifier.size(16.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun StudyEventDialog(
+    isEditing: Boolean,
+    dateKey: String,
+    title: String,
+    subject: String,
+    type: StudyEventType,
+    note: String,
+    suggestedSubjects: List<String>,
+    onTitleChange: (String) -> Unit,
+    onSubjectChange: (String) -> Unit,
+    onTypeChange: (StudyEventType) -> Unit,
+    onNoteChange: (String) -> Unit,
+    onSave: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = SeriesTheme.colors
+    SeriesAlertDialog(
+        title = if (isEditing) "編輯作業／考試" else "新增作業／考試",
+        icon = Icons.Outlined.EventNote,
+        confirmText = "儲存",
+        dismissText = "取消",
+        onConfirm = onSave,
+        onDismiss = onDismiss
+    ) {
+        Text(
+            text = "日期：${XueerDateUtils.formatDisplayDate(dateKey)}",
+            color = colors.inkMuted,
+            fontSize = 11.sp
+        )
+        SeriesFilterChipRow(
+            items = StudyEventType.entries,
+            selectedItem = type,
+            labelOf = { it.label },
+            onSelect = { if (it != null) onTypeChange(it) },
+            allLabel = null
+        )
+        OutlinedTextField(
+            value = title,
+            onValueChange = onTitleChange,
+            label = { Text("內容（例如：習作 3-2、單字 Unit 5）") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        OutlinedTextField(
+            value = subject,
+            onValueChange = onSubjectChange,
+            label = { Text("科目（選填，可點下方快選）") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        if (suggestedSubjects.isNotEmpty()) {
+            SeriesFilterChipRow(
+                items = suggestedSubjects,
+                selectedItem = suggestedSubjects.firstOrNull { it == subject },
+                labelOf = { it },
+                onSelect = { if (it != null) onSubjectChange(it) },
+                allLabel = null
+            )
+        }
+        OutlinedTextField(
+            value = note,
+            onValueChange = onNoteChange,
+            label = { Text("備註（選填）") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+}
+
+// ==================== Tab 2: 手機 App 分類使用時間 ====================
+
+@Composable
+private fun AppUsageTab(
+    state: XueerUiState,
+    onSelectRange: (UsageRange) -> Unit,
+    onSelectCategoryFilter: (AppUsageCategory?) -> Unit,
+    onRefresh: () -> Unit,
+    onOpenLimitDialog: () -> Unit,
+    onClickApp: (AppUsageEntry) -> Unit
+) {
+    val colors = SeriesTheme.colors
+    val context = LocalContext.current
+
+    if (!state.hasUsagePermission) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(top = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            SeriesSectionCard(
+                title = "需要開啟使用情況存取權",
+                icon = Icons.Outlined.HourglassTop
+            ) {
+                Text(
+                    text = "開啟後，《學而》即可在完全離線的狀態下讀取手機上各 App 的使用時間，並依「社群、影音遊戲、學習工具、其他」分類統計。\n\n所有紀錄僅留在本機，不會上傳網路。",
+                    color = colors.inkSecondary,
+                    fontSize = 13.sp,
+                    lineHeight = 20.sp
+                )
+                SeriesPrimaryButton(
+                    text = "前往系統設定開啟權限",
+                    onClick = {
+                        runCatching {
+                            context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                        }
+                    }
+                )
+            }
+        }
+        return
+    }
+
+    val totalMs = state.totalUsageMs
+    val entertainmentMs = state.entertainmentUsageMs
+    val limitMs = if (state.usageRange == UsageRange.TODAY) {
+        state.dailyEntertainmentLimitMin * 60_000L
+    } else {
+        state.dailyEntertainmentLimitMin * 60_000L * 7L
+    }
+    val ratio = if (limitMs > 0L) (entertainmentMs.toFloat() / limitMs.toFloat()) else 0f
+    val isOverLimit = entertainmentMs > limitMs
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        contentPadding = PaddingValues(bottom = 24.dp)
+    ) {
+        // 區間切換 + 重新整理
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    UsageRange.entries.forEach { range ->
+                        FilterChip(
+                            selected = state.usageRange == range,
+                            onClick = { onSelectRange(range) },
+                            label = { Text(range.label, fontSize = 12.sp) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = colors.accentSoft,
+                                selectedLabelColor = colors.accent
+                            )
+                        )
+                    }
+                }
+                IconButton(onClick = onRefresh, modifier = Modifier.size(34.dp)) {
+                    Icon(
+                        imageVector = Icons.Outlined.Refresh,
+                        contentDescription = "重新整理",
+                        tint = colors.inkSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+
+        // 總時間與每日娛樂上限進度條
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.cardBg, SeriesShapes.Card)
+                    .border(SeriesDimens.HairlineWidth, colors.hairline, SeriesShapes.Card)
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Bottom
+                ) {
+                    Column {
+                        Text(
+                            text = "${state.usageRange.label}總螢幕使用",
+                            color = colors.inkMuted,
+                            fontSize = 11.sp
+                        )
+                        Text(
+                            text = XueerDateUtils.formatDuration(totalMs),
+                            color = colors.inkPrimary,
+                            fontSize = 24.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                    TextButton(
+                        onClick = onOpenLimitDialog,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = "上限 ${state.dailyEntertainmentLimitMin} 分/日",
+                            color = colors.accent,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(SeriesDimens.HairlineWidth)
+                        .background(colors.hairline)
+                )
+
+                // 每日娛樂時間上限進度條
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (isOverLimit) "娛樂時間已超過上限" else "娛樂時間（社群＋影音遊戲）",
+                            color = if (isOverLimit) colors.warning else colors.inkSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = if (isOverLimit) FontWeight.SemiBold else FontWeight.Normal
+                        )
+                        Text(
+                            text = "${XueerDateUtils.formatDuration(entertainmentMs)} / ${XueerDateUtils.formatDuration(limitMs)}",
+                            color = if (isOverLimit) colors.warning else colors.inkPrimary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(7.dp)
+                            .background(colors.softSurface, SeriesShapes.MicroTag)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(ratio.coerceIn(0f, 1f))
+                                .fillMaxHeight()
+                                .background(
+                                    if (isOverLimit) colors.warning else colors.accent,
+                                    SeriesShapes.MicroTag
+                                )
+                        )
+                    }
+                }
+            }
+        }
+
+        // 四大分類佔比
+        item {
+            SeriesSectionCard(title = "分類統計") {
+                val byCat = state.usageByCategoryMs
+                AppUsageCategory.entries.forEach { cat ->
+                    val catMs = byCat[cat] ?: 0L
+                    val catRatio = if (totalMs > 0L) (catMs.toFloat() / totalMs.toFloat()) else 0f
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(cat.label, color = colors.inkPrimary, fontSize = 12.sp)
+                            Text(
+                                text = XueerDateUtils.formatDuration(catMs),
+                                color = colors.inkSecondary,
+                                fontSize = 12.sp
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .background(colors.softSurface, SeriesShapes.MicroTag)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(catRatio.coerceIn(0f, 1f))
+                                    .fillMaxHeight()
+                                    .background(
+                                        if (cat.isEntertainment) colors.warning.copy(alpha = 0.75f) else colors.accent,
+                                        SeriesShapes.MicroTag
+                                    )
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 分類篩選列
+        item {
+            SeriesFilterChipRow(
+                items = AppUsageCategory.entries,
+                selectedItem = state.usageCategoryFilter,
+                labelOf = { it.label },
+                onSelect = onSelectCategoryFilter,
+                allLabel = "全部 App"
+            )
+        }
+
+        if (state.isUsageLoading) {
+            item {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("讀取使用紀錄中…", color = colors.inkMuted, fontSize = 12.sp)
+                }
+            }
+        } else if (state.filteredUsageEntries.isEmpty()) {
+            item {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("目前沒有符合的使用紀錄", color = colors.inkMuted, fontSize = 12.sp)
+                }
+            }
+        } else {
+            val maxEntryMs = state.filteredUsageEntries.maxOfOrNull { it.totalTimeMs } ?: 1L
+            items(state.filteredUsageEntries, key = { it.packageName }) { entry ->
+                val barRatio = (entry.totalTimeMs.toFloat() / maxEntryMs.toFloat()).coerceIn(0.03f, 1f)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.cardBg, SeriesShapes.Card)
+                        .border(SeriesDimens.HairlineWidth, colors.hairline, SeriesShapes.Card)
+                        .clickable { onClickApp(entry) }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                text = entry.appName,
+                                color = colors.inkPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            SeriesTag(text = entry.category.label)
+                        }
+                        Text(
+                            text = XueerDateUtils.formatDuration(entry.totalTimeMs),
+                            color = colors.inkSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .background(colors.softSurface, SeriesShapes.MicroTag)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(barRatio)
+                                .fillMaxHeight()
+                                .background(
+                                    if (entry.category.isEntertainment) colors.warning.copy(alpha = 0.7f) else colors.accent,
+                                    SeriesShapes.MicroTag
+                                )
+                        )
+                    }
+                }
+            }
+            item {
+                Text(
+                    text = "點任一 App 可手動調整它的分類",
+                    color = colors.inkMuted,
+                    fontSize = 11.sp,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
+                )
+            }
+        }
+    }
+}
