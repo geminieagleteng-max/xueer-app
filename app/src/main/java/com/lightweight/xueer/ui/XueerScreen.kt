@@ -90,6 +90,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.delay
 import com.lightweight.xueer.ai.BridgeJsonKind
 import com.lightweight.xueer.ai.GeminiBridge
+import com.lightweight.xueer.data.SchoolNoticeItem
+import com.lightweight.xueer.data.SchoolScopeBundle
 import com.lightweight.xueer.model.AppUsageCategory
 import com.lightweight.xueer.model.AppUsageEntry
 import com.lightweight.xueer.model.CalendarMonth
@@ -572,10 +574,24 @@ fun XueerScreen(viewModel: XueerViewModel) {
         }
     }
 
-    // 書包字典管理視窗
+    // 書包字典與明倫校網範圍管理視窗
     if (showDictionaryDialog) {
         SubjectProfilesDialog(
             profiles = state.subjectProfiles,
+            schoolScope = state.schoolScope,
+            isSyncingSchool = state.isSyncingSchoolScope,
+            onSyncSchool = viewModel::syncSchoolScope,
+            onSendNoticeToGemini = { notice ->
+                val prompt = viewModel.buildSchoolNoticeBridgePrompt(notice)
+                GeminiBridge.shareTextAndCopyPrompt(context, prompt)
+                showDictionaryDialog = false
+                bridgeImportTarget = AiCaptureTarget.STUDY_EVENTS
+            },
+            onOpenUrl = { url ->
+                runCatching {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                }
+            },
             onSaveProfile = viewModel::saveSubjectProfile,
             onDeleteProfile = viewModel::deleteSubjectProfile,
             onDismiss = { showDictionaryDialog = false }
@@ -1646,6 +1662,11 @@ private fun StudyEventDialog(
 @Composable
 private fun SubjectProfilesDialog(
     profiles: List<SubjectProfile>,
+    schoolScope: SchoolScopeBundle?,
+    isSyncingSchool: Boolean,
+    onSyncSchool: () -> Unit,
+    onSendNoticeToGemini: (SchoolNoticeItem) -> Unit,
+    onOpenUrl: (String) -> Unit,
     onSaveProfile: (id: String?, canonicalSubject: String, aliasesRaw: String, materialName: String, rubricType: RubricType) -> Unit,
     onDeleteProfile: (String) -> Unit,
     onDismiss: () -> Unit
@@ -1655,23 +1676,119 @@ private fun SubjectProfilesDialog(
     var isAddingNew by remember { mutableStateOf(false) }
 
     SeriesFullScreenDetailDialog(
-        title = "書包字典（簡稱與教材）",
-        tag = "字典",
+        title = "書包字典與校網範圍",
+        tag = "明倫高中",
         onDismiss = onDismiss,
         trailingAction = {
             TextButton(onClick = {
                 editingProfile = null
                 isAddingNew = true
             }) {
-                Text("＋ 新增", color = colors.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text("＋ 新增科目", color = colors.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             }
         }
     ) {
+        // 明倫高中例行收集範圍同步卡片
+        SeriesSectionCard(
+            title = "明倫高中段考範圍（自動排程收集）",
+            trailing = {
+                TextButton(
+                    onClick = onSyncSchool,
+                    enabled = !isSyncingSchool,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                ) {
+                    Text(
+                        text = if (isSyncingSchool) "同步中…" else "同步最新",
+                        color = colors.accent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        ) {
+            if (schoolScope == null) {
+                Text(
+                    text = "點右上角「同步最新」即可下載每週例行收集的明倫高中教務處段考範圍，拍黑板時會自動注入給 Gemini 參考。",
+                    color = colors.inkSecondary,
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp
+                )
+            } else {
+                Text(
+                    text = "最後收集：${schoolScope.syncedAt} · 共 ${schoolScope.exams.size} 筆段考公告",
+                    color = colors.inkMuted,
+                    fontSize = 11.sp
+                )
+                schoolScope.exams.take(5).forEach { notice ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(colors.paperBg, SeriesShapes.Badge)
+                            .border(SeriesDimens.HairlineWidth, colors.hairline, SeriesShapes.Badge)
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            SeriesTag(text = notice.grade)
+                            Text(
+                                text = notice.updatedAt,
+                                color = colors.inkMuted,
+                                fontSize = 10.sp
+                            )
+                        }
+                        Text(
+                            text = notice.title,
+                            color = colors.inkPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .background(colors.accent, SeriesShapes.CompactButton)
+                                    .clickable { onSendNoticeToGemini(notice) }
+                                    .padding(horizontal = 9.dp, vertical = 5.dp)
+                            ) {
+                                Text(
+                                    text = "送給 Gemini 解析排程",
+                                    color = Color.White,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                            val targetUrl = notice.pdfUrl.ifBlank { notice.pageUrl }
+                            if (targetUrl.isNotBlank()) {
+                                Box(
+                                    modifier = Modifier
+                                        .background(colors.cardBg, SeriesShapes.CompactButton)
+                                        .border(SeriesDimens.HairlineWidth, colors.hairline, SeriesShapes.CompactButton)
+                                        .clickable { onOpenUrl(targetUrl) }
+                                        .padding(horizontal = 9.dp, vertical = 5.dp)
+                                ) {
+                                    Text(
+                                        text = if (notice.pdfUrl.isNotBlank()) "開原檔 PDF" else "看公告頁",
+                                        color = colors.inkSecondary,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         Text(
-            text = "建立各科的黑板簡稱（例如「英雜」→ 英文雜誌）與實際教材名稱，拍黑板時 AI 會自動補全並套用對應拆解模板。",
-            color = colors.inkSecondary,
-            fontSize = 12.sp,
-            lineHeight = 18.sp
+            text = "個人書包字典（補全黑板簡稱與教材名稱）",
+            color = colors.inkMuted,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium
         )
 
         if (profiles.isEmpty()) {

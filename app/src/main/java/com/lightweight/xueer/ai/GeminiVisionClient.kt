@@ -42,7 +42,8 @@ object GeminiVisionClient {
 
     fun buildBlackboardPrompt(
         referenceDateKey: String,
-        subjectProfiles: List<SubjectProfile>
+        subjectProfiles: List<SubjectProfile>,
+        schoolScopeSummary: String = ""
     ): String {
         val weekday = XueerDateUtils.weekdayLabelOf(referenceDateKey)
         val profilesJson = JSONArray().apply {
@@ -58,6 +59,12 @@ object GeminiVisionClient {
             }
         }.toString()
 
+        val schoolBlock = if (schoolScopeSummary.isNotBlank()) {
+            "\n- 學校最新段考／各科範圍參考：\n$schoolScopeSummary\n"
+        } else {
+            ""
+        }
+
         return """
             你是一個專為台灣高中生設計的「黑板考試與作業範圍辨識引擎」。
             請從照片中萃取出所有「考試／小考／段考／作業／報告」項目，並對照「學生書包字典」補全簡稱與教材名稱。
@@ -70,7 +77,7 @@ object GeminiVisionClient {
             【系統上下文】
             - 今天日期：$referenceDateKey（$weekday）
             - 學生書包字典（JSON）：
-            $profilesJson
+            $profilesJson$schoolBlock
 
             【輸出格式】
             ```json
@@ -85,6 +92,57 @@ object GeminiVisionClient {
                   "exam_date": "YYYY-MM-DD 或 null",
                   "confidence": "high | medium | low",
                   "needs_review_reason": "若非 high，簡述不確定的原因（否則填 \"\"）"
+                }
+              ]
+            }
+            ```
+        """.trimIndent()
+    }
+
+    fun buildSchoolScopeNoticePrompt(
+        schoolName: String,
+        noticeTitle: String,
+        scopeText: String,
+        referenceDateKey: String,
+        subjectProfiles: List<SubjectProfile>
+    ): String {
+        val weekday = XueerDateUtils.weekdayLabelOf(referenceDateKey)
+        val profilesJson = JSONArray().apply {
+            subjectProfiles.forEach { p ->
+                put(
+                    JSONObject().apply {
+                        put("canonical_subject", p.canonicalSubject)
+                        put("material_name", p.materialName)
+                    }
+                )
+            }
+        }.toString()
+
+        return """
+            請將以下「$schoolName」教務處公告的段考考程與範圍文字，整理成《學而》App 可直接匯入的 JSON 物件（每個科目一筆，type 填 EXAM）。
+            今天日期：$referenceDateKey（$weekday）。請將民國年或月/日換算成 YYYY-MM-DD，無法確定則填 null。
+            請只輸出一個合法的 JSON 程式碼區塊，不要多餘文字。
+
+            【學生書包參考】
+            $profilesJson
+
+            【公告標題】$noticeTitle
+            【公告與 PDF 萃取內容】
+            $scopeText
+
+            【輸出格式】
+            ```json
+            {
+              "detected_items": [
+                {
+                  "raw_ocr_text": "原始考程與範圍片段",
+                  "canonical_subject": "科目名稱（如 國文、英文、數學）",
+                  "resolved_material": "對應教材（若無填 \"\"）",
+                  "scope_detail": "考試範圍（例：L1-L4、雜誌 12月號）",
+                  "type": "EXAM",
+                  "exam_date": "YYYY-MM-DD 或 null",
+                  "confidence": "high",
+                  "needs_review_reason": ""
                 }
               ]
             }

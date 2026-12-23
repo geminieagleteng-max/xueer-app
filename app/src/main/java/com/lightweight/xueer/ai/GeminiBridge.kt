@@ -50,6 +50,31 @@ object GeminiBridge {
         }.getOrDefault(false)
     }
 
+    /**
+     * 純文字版跳轉（用於將已同步的明倫高中段考範圍公告直接送給 Gemini 解析成日曆排程）。
+     */
+    fun shareTextAndCopyPrompt(context: Context, prompt: String): Boolean {
+        copyTextToClipboard(context, prompt)
+        val baseIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, prompt)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val geminiIntent = Intent(baseIntent).apply { `package` = GEMINI_PACKAGE }
+        val pm = context.packageManager
+        return runCatching {
+            if (geminiIntent.resolveActivity(pm) != null) {
+                context.startActivity(geminiIntent)
+            } else {
+                val chooser = Intent.createChooser(baseIntent, "選擇 Gemini App 解析範圍").apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(chooser)
+            }
+            true
+        }.getOrDefault(false)
+    }
+
     fun copyTextToClipboard(context: Context, text: String) {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
         cm.setPrimaryClip(ClipData.newPlainText("Xueer AI Prompt", text))

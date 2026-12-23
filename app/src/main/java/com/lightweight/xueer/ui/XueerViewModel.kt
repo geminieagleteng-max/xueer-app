@@ -12,6 +12,9 @@ import com.lightweight.xueer.ai.BridgeJsonKind
 import com.lightweight.xueer.ai.GeminiBridge
 import com.lightweight.xueer.ai.GeminiVisionClient
 import com.lightweight.xueer.data.AppUsageTracker
+import com.lightweight.xueer.data.SchoolNoticeItem
+import com.lightweight.xueer.data.SchoolScopeBundle
+import com.lightweight.xueer.data.SchoolScopeSync
 import com.lightweight.xueer.data.StudyPlanScheduler
 import com.lightweight.xueer.data.XueerRepository
 import com.lightweight.xueer.data.XueerSnapshot
@@ -78,6 +81,10 @@ data class XueerUiState(
     val aiModel: String = AiSettingsStore.DEFAULT_MODEL,
     val isAiProcessing: Boolean = false,
     val aiProcessingLabel: String = "",
+
+    // School Scope Sync (Minglun High School)
+    val schoolScope: SchoolScopeBundle? = null,
+    val isSyncingSchoolScope: Boolean = false,
 
     val statusMessage: String? = null
 ) {
@@ -179,13 +186,15 @@ class XueerViewModel(application: Application) : AndroidViewModel(application) {
     init {
         viewModelScope.launch(Dispatchers.IO) {
             val snapshot = repository.loadSnapshot()
+            val cachedSchool = SchoolScopeSync.loadCached(getApplication())
             _uiState.update {
                 it.copy(
                     timetable = snapshot.timetable,
                     events = snapshot.events,
                     subjectProfiles = snapshot.subjectProfiles,
                     customAppCategories = snapshot.customAppCategories,
-                    dailyEntertainmentLimitMin = snapshot.dailyEntertainmentLimitMin
+                    dailyEntertainmentLimitMin = snapshot.dailyEntertainmentLimitMin,
+                    schoolScope = cachedSchool
                 )
             }
             refreshUsageStatsInternal()
@@ -237,8 +246,48 @@ class XueerViewModel(application: Application) : AndroidViewModel(application) {
 
     fun buildBlackboardBridgePrompt(): String = GeminiVisionClient.buildBlackboardPrompt(
         referenceDateKey = XueerDateUtils.todayDateKey(),
-        subjectProfiles = _uiState.value.subjectProfiles
+        subjectProfiles = _uiState.value.subjectProfiles,
+        schoolScopeSummary = _uiState.value.schoolScope?.buildPromptSummary().orEmpty()
     )
+
+    fun buildSchoolNoticeBridgePrompt(notice: SchoolNoticeItem): String {
+        val schoolName = _uiState.value.schoolScope?.schoolName ?: "臺北市立明倫高級中學"
+        val body = notice.scopeText.ifBlank { "（此公告 PDF 為掃描圖檔，請開啟原檔：${notice.pdfUrl.ifBlank { notice.pageUrl }}）" }
+        return GeminiVisionClient.buildSchoolScopeNoticePrompt(
+            schoolName = schoolName,
+            noticeTitle = notice.title,
+            scopeText = body,
+            referenceDateKey = XueerDateUtils.todayDateKey(),
+            subjectProfiles = _uiState.value.subjectProfiles
+        )
+    }
+
+    fun syncSchoolScope() {
+        if (_uiState.value.isSyncingSchoolScope) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSyncingSchoolScope = true, statusMessage = null) }
+            val result = SchoolScopeSync.syncLatest(getApplication())
+            result.fold(
+                onSuccess = { bundle ->
+                    _uiState.update {
+                        it.copy(
+                            schoolScope = bundle,
+                            isSyncingSchoolScope = false,
+                            statusMessage = "已同步 ${bundle.schoolName}（${bundle.exams.size} 筆段考範圍）"
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            isSyncingSchoolScope = false,
+                            statusMessage = err.message ?: "校網範圍同步失敗，請稍後再試"
+                        )
+                    }
+                }
+            )
+        }
+    }
 
     fun importFromGeminiText(rawText: String, preferredKind: BridgeJsonKind? = null): Boolean {
         val detected = GeminiBridge.detectJsonKind(rawText)
