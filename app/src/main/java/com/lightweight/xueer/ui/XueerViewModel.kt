@@ -8,6 +8,8 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.lightweight.xueer.ai.AiSettingsStore
+import com.lightweight.xueer.ai.BridgeJsonKind
+import com.lightweight.xueer.ai.GeminiBridge
 import com.lightweight.xueer.ai.GeminiVisionClient
 import com.lightweight.xueer.data.AppUsageTracker
 import com.lightweight.xueer.data.StudyPlanScheduler
@@ -226,8 +228,68 @@ class XueerViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 aiApiKey = savedKey,
                 aiModel = savedModel,
-                statusMessage = if (savedKey.isNotBlank()) "已儲存 AI API 設定（$savedModel）" else "已清除 API Key"
+                statusMessage = if (savedKey.isNotBlank()) "已儲存 AI API 設定（$savedModel）" else "已切換為免 Key 跳轉 Gemini App 模式"
             )
+        }
+    }
+
+    fun buildTimetableBridgePrompt(): String = GeminiVisionClient.buildTimetablePrompt()
+
+    fun buildBlackboardBridgePrompt(): String = GeminiVisionClient.buildBlackboardPrompt(
+        referenceDateKey = XueerDateUtils.todayDateKey(),
+        subjectProfiles = _uiState.value.subjectProfiles
+    )
+
+    fun importFromGeminiText(rawText: String, preferredKind: BridgeJsonKind? = null): Boolean {
+        val detected = GeminiBridge.detectJsonKind(rawText)
+        val kind = if (detected != BridgeJsonKind.UNKNOWN) detected else (preferredKind ?: BridgeJsonKind.UNKNOWN)
+
+        return when (kind) {
+            BridgeJsonKind.TIMETABLE -> {
+                val res = GeminiVisionClient.parseTimetableJson(rawText)
+                res.fold(
+                    onSuccess = { slots ->
+                        _uiState.update {
+                            it.copy(
+                                activeTab = 0,
+                                timetable = slots.associateBy { slot -> slot.key },
+                                statusMessage = "已從 Gemini 匯入 ${slots.size} 節課表！"
+                            )
+                        }
+                        persistAsync()
+                        true
+                    },
+                    onFailure = { err ->
+                        _uiState.update { it.copy(statusMessage = err.message ?: "課表 JSON 解析失敗") }
+                        false
+                    }
+                )
+            }
+            BridgeJsonKind.BLACKBOARD -> {
+                val res = GeminiVisionClient.parseBlackboardJson(rawText)
+                res.fold(
+                    onSuccess = { candidates ->
+                        _uiState.update {
+                            it.copy(
+                                activeTab = 1,
+                                pendingCandidates = candidates,
+                                statusMessage = null
+                            )
+                        }
+                        true
+                    },
+                    onFailure = { err ->
+                        _uiState.update { it.copy(statusMessage = err.message ?: "小考／作業 JSON 解析失敗") }
+                        false
+                    }
+                )
+            }
+            BridgeJsonKind.UNKNOWN -> {
+                _uiState.update {
+                    it.copy(statusMessage = "剪貼簿內容不是《學而》可辨識的 JSON，請完整複製 Gemini 回覆後再試")
+                }
+                false
+            }
         }
     }
 

@@ -41,6 +41,7 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.EventNote
 import androidx.compose.material.icons.outlined.HourglassTop
@@ -87,6 +88,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.delay
+import com.lightweight.xueer.ai.BridgeJsonKind
+import com.lightweight.xueer.ai.GeminiBridge
 import com.lightweight.xueer.model.AppUsageCategory
 import com.lightweight.xueer.model.AppUsageEntry
 import com.lightweight.xueer.model.CalendarMonth
@@ -145,14 +148,28 @@ fun XueerScreen(viewModel: XueerViewModel) {
     var pendingCaptureTarget by remember { mutableStateOf<AiCaptureTarget?>(null) }
     var activeCaptureTarget by remember { mutableStateOf<AiCaptureTarget?>(null) }
     var tempCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var bridgeImportTarget by remember { mutableStateOf<AiCaptureTarget?>(null) }
+    var clipboardBridgeCandidate by remember { mutableStateOf<Pair<BridgeJsonKind, String>?>(null) }
+    var lastImportedClipHash by remember { mutableStateOf<Int?>(null) }
 
     fun dispatchPickedImage(uri: Uri) {
-        when (activeCaptureTarget) {
-            AiCaptureTarget.TIMETABLE -> viewModel.analyzeTimetablePhoto(uri)
-            AiCaptureTarget.STUDY_EVENTS -> viewModel.analyzeStudyEventsPhoto(uri)
-            null -> Unit
-        }
+        val target = activeCaptureTarget
         activeCaptureTarget = null
+        if (target == null) return
+
+        if (state.hasAiApiKey) {
+            when (target) {
+                AiCaptureTarget.TIMETABLE -> viewModel.analyzeTimetablePhoto(uri)
+                AiCaptureTarget.STUDY_EVENTS -> viewModel.analyzeStudyEventsPhoto(uri)
+            }
+        } else {
+            val prompt = when (target) {
+                AiCaptureTarget.TIMETABLE -> viewModel.buildTimetableBridgePrompt()
+                AiCaptureTarget.STUDY_EVENTS -> viewModel.buildBlackboardBridgePrompt()
+            }
+            GeminiBridge.sharePhotoAndCopyPrompt(context, uri, prompt)
+            bridgeImportTarget = target
+        }
     }
 
     val takePictureLauncher = rememberLauncherForActivityResult(
@@ -177,18 +194,19 @@ fun XueerScreen(viewModel: XueerViewModel) {
     }
 
     fun requestAiCapture(target: AiCaptureTarget) {
-        if (!state.hasAiApiKey) {
-            showAiSettingsDialog = true
-        } else {
-            pendingCaptureTarget = target
-        }
+        pendingCaptureTarget = target
     }
 
-    // 每次從系統設定頁返回時自動重新檢查使用權限與讀取時長
+    // 每次從系統設定或 Gemini App 返回時自動檢查使用權限與剪貼簿 JSON
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 viewModel.refreshUsageStats()
+                val clip = GeminiBridge.readClipboardText(context)
+                val kind = GeminiBridge.detectJsonKind(clip)
+                if (clip != null && kind != BridgeJsonKind.UNKNOWN && clip.hashCode() != lastImportedClipHash) {
+                    clipboardBridgeCandidate = kind to clip
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -276,6 +294,59 @@ fun XueerScreen(viewModel: XueerViewModel) {
                 selectedIndex = state.activeTab,
                 onSelect = viewModel::selectTab
             )
+
+            // 偵測到剪貼簿有 Gemini 回覆 JSON 時顯示一鍵匯入橫幅
+            clipboardBridgeCandidate?.let { (kind, clipText) ->
+                Spacer(modifier = Modifier.height(8.dp))
+                val kindLabel = if (kind == BridgeJsonKind.TIMETABLE) "課表" else "小考／作業"
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.accent, SeriesShapes.Card)
+                        .clickable {
+                            lastImportedClipHash = clipText.hashCode()
+                            clipboardBridgeCandidate = null
+                            bridgeImportTarget = null
+                            viewModel.importFromGeminiText(clipText, kind)
+                        }
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.ContentPaste,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "偵測到 Gemini $kindLabel 結果 · 點此一鍵匯入",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            lastImportedClipHash = clipText.hashCode()
+                            clipboardBridgeCandidate = null
+                        },
+                        modifier = Modifier.size(22.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = "略過",
+                            tint = Color.White.copy(alpha = 0.85f),
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+            }
 
             if (state.isAiProcessing) {
                 Spacer(modifier = Modifier.height(8.dp))
@@ -547,7 +618,7 @@ fun XueerScreen(viewModel: XueerViewModel) {
         var draftKey by remember(state.aiApiKey) { mutableStateOf(state.aiApiKey) }
         var draftModel by remember(state.aiModel) { mutableStateOf(state.aiModel) }
         SeriesAlertDialog(
-            title = "AI 拍照辨識設定（Gemini）",
+            title = "AI 辨識模式設定",
             icon = Icons.Outlined.AutoAwesome,
             confirmText = "儲存",
             dismissText = "取消",
@@ -558,7 +629,7 @@ fun XueerScreen(viewModel: XueerViewModel) {
             onDismiss = { showAiSettingsDialog = false }
         ) {
             Text(
-                text = "填入 Google AI Studio 的 Gemini API Key（可沿用《再題 ZAITI》同一組 Key），即可使用「拍課表自動填入」與「拍小考公告加入日曆」：",
+                text = "・留空（免信用卡推薦）：拍完照自動複製 Prompt 並跳轉手機 Gemini App，直接用你的 Google AI Pro 額度辨識，複製回覆切回即可匯入！\n・填入 API Key：改為背景全自動直連辨識。",
                 color = colors.inkSecondary,
                 fontSize = 12.sp,
                 lineHeight = 18.sp
@@ -566,14 +637,14 @@ fun XueerScreen(viewModel: XueerViewModel) {
             OutlinedTextField(
                 value = draftKey,
                 onValueChange = { draftKey = it },
-                label = { Text("Gemini API Key") },
+                label = { Text("Gemini API Key（留空＝免 Key 跳轉模式）") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
             OutlinedTextField(
                 value = draftModel,
                 onValueChange = { draftModel = it },
-                label = { Text("模型名稱（預設 gemini-2.5-flash）") },
+                label = { Text("API 模型名稱（預設 gemini-2.5-flash）") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -583,10 +654,15 @@ fun XueerScreen(viewModel: XueerViewModel) {
     // 選擇拍照或從相簿匯入
     pendingCaptureTarget?.let { target ->
         val titleText = if (target == AiCaptureTarget.TIMETABLE) "AI 拍課表自動填入" else "AI 拍小考／作業加入日曆"
-        val descText = if (target == AiCaptureTarget.TIMETABLE) {
-            "拍攝或選取課表照片，AI 會自動辨識週一～週五第 1～8 節並填入課表："
+        val modeHint = if (state.hasAiApiKey) {
+            "目前：API 全自動辨識模式"
         } else {
-            "拍攝黑板小考公告、考程表或聯絡簿，AI 會自動辨識日期與科目並加入日曆："
+            "目前：免 API Key 跳轉 Gemini App（吃你的 Pro 方案）"
+        }
+        val descText = if (target == AiCaptureTarget.TIMETABLE) {
+            "拍完課表後會自動帶入指令跳轉 Gemini；把回覆複製切回《學而》即可自動填入課表。"
+        } else {
+            "拍完黑板後會自動帶入「今日日期＋你的書包字典」跳轉 Gemini；複製回覆切回即開 2 秒確認卡片並排程。"
         }
         SeriesAlertDialog(
             title = titleText,
@@ -596,6 +672,14 @@ fun XueerScreen(viewModel: XueerViewModel) {
             onConfirm = { pendingCaptureTarget = null },
             onDismiss = { pendingCaptureTarget = null }
         ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.accentSoft, SeriesShapes.Badge)
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+            ) {
+                Text(modeHint, color = colors.accent, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+            }
             Text(
                 text = descText,
                 color = colors.inkSecondary,
@@ -622,6 +706,70 @@ fun XueerScreen(viewModel: XueerViewModel) {
                     activeCaptureTarget = target
                     pickGalleryLauncher.launch("image/*")
                 }
+            )
+            SeriesOutlinedButton(
+                text = "直接貼上 Gemini 回覆結果",
+                icon = Icons.Outlined.ContentPaste,
+                onClick = {
+                    pendingCaptureTarget = null
+                    bridgeImportTarget = target
+                }
+            )
+        }
+    }
+
+    // 跳轉 Gemini App 後等待匯入回覆的視窗
+    bridgeImportTarget?.let { target ->
+        var pastedText by remember(target) { mutableStateOf("") }
+        val preferredKind = if (target == AiCaptureTarget.TIMETABLE) BridgeJsonKind.TIMETABLE else BridgeJsonKind.BLACKBOARD
+        val targetName = if (target == AiCaptureTarget.TIMETABLE) "課表" else "小考／作業"
+
+        SeriesAlertDialog(
+            title = "匯入 Gemini $targetName 結果",
+            icon = Icons.Outlined.ContentPaste,
+            confirmText = "解析並匯入",
+            dismissText = "稍後再說",
+            onConfirm = {
+                val raw = pastedText.ifBlank { GeminiBridge.readClipboardText(context).orEmpty() }
+                if (raw.isNotBlank()) {
+                    lastImportedClipHash = raw.hashCode()
+                    clipboardBridgeCandidate = null
+                    if (viewModel.importFromGeminiText(raw, preferredKind)) {
+                        bridgeImportTarget = null
+                    }
+                }
+            },
+            onDismiss = { bridgeImportTarget = null }
+        ) {
+            Text(
+                text = "1. 在 Gemini 貼上剛才已自動複製的指令並送出\n2. 複製 Gemini 的 JSON 回覆\n3. 回到這裡點下方按鈕一鍵匯入：",
+                color = colors.inkSecondary,
+                fontSize = 12.sp,
+                lineHeight = 18.sp
+            )
+            SeriesPrimaryButton(
+                text = "從剪貼簿一鍵匯入",
+                icon = Icons.Outlined.ContentPaste,
+                onClick = {
+                    val clip = GeminiBridge.readClipboardText(context).orEmpty()
+                    if (clip.isNotBlank()) {
+                        lastImportedClipHash = clip.hashCode()
+                        clipboardBridgeCandidate = null
+                        if (viewModel.importFromGeminiText(clip, preferredKind)) {
+                            bridgeImportTarget = null
+                        }
+                    } else {
+                        viewModel.importFromGeminiText("", preferredKind)
+                    }
+                }
+            )
+            OutlinedTextField(
+                value = pastedText,
+                onValueChange = { pastedText = it },
+                label = { Text("或直接手動貼上 Gemini 回覆（選填）") },
+                minLines = 3,
+                maxLines = 5,
+                modifier = Modifier.fillMaxWidth()
             )
         }
     }
