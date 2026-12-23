@@ -2,8 +2,10 @@ package com.lightweight.xueer.ai
 
 import android.graphics.Bitmap
 import android.util.Base64
-import com.lightweight.xueer.model.StudyEvent
+import com.lightweight.xueer.model.DetectedExamCandidate
+import com.lightweight.xueer.model.DetectionConfidence
 import com.lightweight.xueer.model.StudyEventType
+import com.lightweight.xueer.model.SubjectProfile
 import com.lightweight.xueer.model.TimetableSlot
 import com.lightweight.xueer.model.XueerDateUtils
 import kotlinx.coroutines.Dispatchers
@@ -71,52 +73,109 @@ object GeminiVisionClient {
         }
     }
 
-    suspend fun parseStudyEventsFromPhoto(
+    suspend fun detectBlackboardExams(
         apiKey: String,
         model: String,
         bitmap: Bitmap,
-        referenceDateKey: String
-    ): Result<List<StudyEvent>> = withContext(Dispatchers.IO) {
+        referenceDateKey: String,
+        subjectProfiles: List<SubjectProfile>
+    ): Result<List<DetectedExamCandidate>> = withContext(Dispatchers.IO) {
         runCatching {
-            val displayRef = XueerDateUtils.formatDisplayDate(referenceDateKey)
-            val prompt = """
-                你是台灣高中生的學習排程助手。
-                今天（基準日）是 $referenceDateKey（$displayRef）。
-                請仔細閱讀這張照片（可能是黑板上的小考／作業公告、段考考程表、聯絡簿或考卷通知），擷取其中所有「小考、段考、作業或報告」項目。
-                如果照片中寫的是相對日期（例如「明天」「週四」「下週一」「12/25」），請依照基準日 $referenceDateKey 推算成精確的 YYYY-MM-DD 格式；若完全沒寫日期則預設填入 $referenceDateKey。
-                請以繁體中文回傳嚴格的 JSON 物件，格式如下：
+            val weekday = XueerDateUtils.weekdayLabelOf(referenceDateKey)
+            val profilesJson = JSONArray().apply {
+                subjectProfiles.forEach { p ->
+                    put(
+                        JSONObject().apply {
+                            put("canonical_subject", p.canonicalSubject)
+                            put("subject_aliases", JSONArray(p.aliases))
+                            put("material_name", p.materialName)
+                            put("rubric_type", p.rubricType.name.lowercase())
+                        }
+                    )
+                }
+            }.toString()
+
+            val systemRules = """
+                你是一個專為台灣高中生設計的「黑板考試與作業範圍辨識引擎」。
+                你的任務是從黑板、聯絡簿或考程表照片中，精準萃取出所有「考試／小考／段考／作業／報告」項目，並對照系統提供的「學生書包字典」補全簡稱與教材名稱。
+                請嚴格遵守以下規則：
+                1. 過濾雜訊：忽略值日生、打掃工作、班費、社團雜項公告。
+                2. 相對日期換算：必須以系統提供的「今天日期與星期」為唯一基準，將「明天」、「後天」、「週五」、「下週二」、「12/25」等文字換算成 YYYY-MM-DD。若照片完全沒寫日期，或字跡模糊無法判斷，請將 exam_date 設為 null，嚴禁自行瞎猜。
+                3. 簡稱對照：優先比對「學生書包字典」中的 subject_aliases。若對應到，請填入對應的 canonical_subject 與 material_name；若找不到對應，保留原始科目簡稱並將 confidence 設為 "low"。
+                4. 標示信心度：
+                   - "high"：科目、範圍、日期都清楚可辨且對照到字典。
+                   - "medium"：對照到字典，但缺少日期或有部分粉筆字反光／略模糊。
+                   - "low"：字跡潦草難以辨認、出現字典沒有的簡稱，或範圍過於簡略無法確定。
+                5. 只輸出符合指定格式的合法 JSON，不要加上任何解釋文字。
+            """.trimIndent()
+
+            val userPrompt = """
+                【系統上下文】
+                - 今天日期：$referenceDateKey（$weekday）
+                - 學生書包字典（JSON）：
+                $profilesJson
+
+                【任務】
+                請辨識附圖中的考試與作業資訊，並依下列 JSON 結構回傳結果：
                 {
-                  "events": [
+                  "detected_items": [
                     {
-                      "title": "簡短明確的考試或作業內容（例如 英文 Unit 5 單字小考、數學習作 3-2）",
-                      "subject": "科目名稱（例如 英文、數學、國文、物理，若無則填 \"\"）",
-                      "type": "只能是 HOMEWORK, QUIZ, EXAM, REPORT 之一（小考=QUIZ, 段考/期中考/模擬考=EXAM, 作業/習作=HOMEWORK, 報告=REPORT）",
-                      "dateKey": "YYYY-MM-DD",
-                      "note": "範圍或補充備註（若無則填 \"\"）"
+                      "raw_ocr_text": "黑板上的原始字句（例如：週五 英雜 U3）",
+                      "canonical_subject": "對照後的標準科目",
+                      "resolved_material": "補全後的教材名稱（無對應則填 \"\"）",
+                      "scope_detail": "單元或頁數範圍（例如：Unit 3）",
+                      "type": "只能是 HOMEWORK, QUIZ, EXAM, REPORT 之一",
+                      "exam_date": "YYYY-MM-DD 或 null",
+                      "confidence": "high | medium | low",
+                      "needs_review_reason": "若非 high，簡述不確定的原因（否則填 \"\"）"
                     }
                   ]
                 }
             """.trimIndent()
 
-            val jsonText = callGeminiVisionJson(apiKey, model, prompt, bitmap)
+            val jsonText = callGeminiVisionJson(
+                apiKey = apiKey,
+                model = model,
+                prompt = "$systemRules\n\n$userPrompt",
+                bitmap = bitmap
+            )
             val root = JSONObject(jsonText)
-            val arr = root.optJSONArray("events") ?: JSONArray()
+            val arr = root.optJSONArray("detected_items")
+                ?: root.optJSONArray("events")
+                ?: JSONArray()
+
             val result = buildList {
                 for (i in 0 until arr.length()) {
                     val obj = arr.optJSONObject(i) ?: continue
-                    val title = obj.optString("title", "").trim()
-                    val subject = obj.optString("subject", "").trim()
-                    if (title.isEmpty() && subject.isEmpty()) continue
-                    val type = StudyEventType.fromNameOrDefault(obj.optString("type", "QUIZ").trim().uppercase())
-                    val rawDate = obj.optString("dateKey", referenceDateKey).trim()
-                    val validDate = if (Regex("^\\d{4}-\\d{2}-\\d{2}$").matches(rawDate)) rawDate else referenceDateKey
+                    val rawOcr = obj.optString("raw_ocr_text", "").trim()
+                    val canonical = obj.optString("canonical_subject", "").trim()
+                    val scope = obj.optString("scope_detail", "").trim()
+                    if (rawOcr.isEmpty() && canonical.isEmpty() && scope.isEmpty()) continue
+
+                    val rawMaterial = if (obj.isNull("resolved_material")) "" else obj.optString("resolved_material", "").trim()
+                    val rawDate = if (obj.isNull("exam_date")) "" else obj.optString("exam_date", "").trim()
+                    val validDate = if (Regex("^\\d{4}-\\d{2}-\\d{2}$").matches(rawDate)) rawDate else null
+                    val rawReason = if (obj.isNull("needs_review_reason")) "" else obj.optString("needs_review_reason", "").trim()
+                    var confidence = DetectionConfidence.fromNameOrDefault(obj.optString("confidence", "medium"))
+                    if (validDate == null && confidence == DetectionConfidence.HIGH) {
+                        confidence = DetectionConfidence.MEDIUM
+                    }
+                    val reason = rawReason.ifBlank {
+                        if (validDate == null) "未辨識出明確日期，請點選日期" else ""
+                    }
+
                     add(
-                        StudyEvent(
-                            title = title.ifBlank { "$subject ${type.label}" },
-                            subject = subject,
-                            type = type,
-                            dateKey = validDate,
-                            note = obj.optString("note", "").trim()
+                        DetectedExamCandidate(
+                            rawOcrText = rawOcr.ifBlank { "$canonical $scope".trim() },
+                            originalSubjectToken = canonical,
+                            canonicalSubject = canonical,
+                            resolvedMaterial = rawMaterial,
+                            scopeDetail = scope,
+                            type = StudyEventType.fromNameOrDefault(obj.optString("type", "QUIZ").trim().uppercase()),
+                            examDateKey = validDate,
+                            confidence = confidence,
+                            needsReviewReason = reason,
+                            isSelected = true
                         )
                     )
                 }

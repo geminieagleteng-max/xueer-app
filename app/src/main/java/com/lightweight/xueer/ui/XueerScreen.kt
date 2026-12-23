@@ -44,6 +44,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.EventNote
 import androidx.compose.material.icons.outlined.HourglassTop
+import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Refresh
@@ -89,14 +90,20 @@ import kotlinx.coroutines.delay
 import com.lightweight.xueer.model.AppUsageCategory
 import com.lightweight.xueer.model.AppUsageEntry
 import com.lightweight.xueer.model.CalendarMonth
+import com.lightweight.xueer.model.DetectedExamCandidate
+import com.lightweight.xueer.model.DetectionConfidence
 import com.lightweight.xueer.model.HighSchoolPeriods
+import com.lightweight.xueer.model.RubricType
+import com.lightweight.xueer.model.ScheduledSubtaskItem
 import com.lightweight.xueer.model.StudyEvent
 import com.lightweight.xueer.model.StudyEventType
+import com.lightweight.xueer.model.SubjectProfile
 import com.lightweight.xueer.model.TimetableSlot
 import com.lightweight.xueer.model.UsageRange
 import com.lightweight.xueer.model.XueerDateUtils
 import com.lightweight.xueer.ui.components.SeriesAlertDialog
 import com.lightweight.xueer.ui.components.SeriesFilterChipRow
+import com.lightweight.xueer.ui.components.SeriesFullScreenDetailDialog
 import com.lightweight.xueer.ui.components.SeriesHeader
 import com.lightweight.xueer.ui.components.SeriesOutlinedButton
 import com.lightweight.xueer.ui.components.SeriesPrimaryButton
@@ -131,6 +138,7 @@ fun XueerScreen(viewModel: XueerViewModel) {
     var showSplash by remember { mutableStateOf(true) }
     var showThemeDialog by remember { mutableStateOf(false) }
     var showAiSettingsDialog by remember { mutableStateOf(false) }
+    var showDictionaryDialog by remember { mutableStateOf(false) }
     var showLimitDialog by remember { mutableStateOf(false) }
     var recategorizeTarget by remember { mutableStateOf<AppUsageEntry?>(null) }
 
@@ -223,6 +231,17 @@ fun XueerScreen(viewModel: XueerViewModel) {
             SeriesHeader(
                 trailing = {
                     IconButton(
+                        onClick = { showDictionaryDialog = true },
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.MenuBook,
+                            contentDescription = "書包字典",
+                            tint = colors.inkSecondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    IconButton(
                         onClick = { showAiSettingsDialog = true },
                         modifier = Modifier.size(36.dp)
                     ) {
@@ -302,6 +321,8 @@ fun XueerScreen(viewModel: XueerViewModel) {
                     onJumpToday = viewModel::jumpToToday,
                     onSelectDate = viewModel::selectCalendarDate,
                     onToggleDone = viewModel::toggleEventDone,
+                    onToggleSubtaskDone = viewModel::toggleSubtaskDone,
+                    onRescheduleOverdue = viewModel::rescheduleOverdueSubtasks,
                     onEditEvent = viewModel::openEditEventDialog,
                     onDeleteEvent = viewModel::deleteEvent,
                     onAiScanExam = { requestAiCapture(AiCaptureTarget.STUDY_EVENTS) }
@@ -477,6 +498,47 @@ fun XueerScreen(viewModel: XueerViewModel) {
                     }
                 }
             }
+        }
+    }
+
+    // 書包字典管理視窗
+    if (showDictionaryDialog) {
+        SubjectProfilesDialog(
+            profiles = state.subjectProfiles,
+            onSaveProfile = viewModel::saveSubjectProfile,
+            onDeleteProfile = viewModel::deleteSubjectProfile,
+            onDismiss = { showDictionaryDialog = false }
+        )
+    }
+
+    // 拍黑板「2 秒確認卡片」
+    if (state.pendingCandidates.isNotEmpty()) {
+        BlackboardConfirmDialog(
+            candidates = state.pendingCandidates,
+            profiles = state.subjectProfiles,
+            onToggleSelected = viewModel::toggleCandidateSelected,
+            onUpdateCandidate = viewModel::updateCandidate,
+            onConfirmAll = viewModel::confirmDetectedCandidates,
+            onDismiss = viewModel::dismissCandidates
+        )
+    }
+
+    // 簡稱自動學習詢問視窗
+    state.pendingAliasLearning?.let { (aliasToken, canonicalSubject) ->
+        SeriesAlertDialog(
+            title = "存入書包簡稱字典？",
+            icon = Icons.Outlined.MenuBook,
+            confirmText = "存入字典",
+            dismissText = "先不用",
+            onConfirm = viewModel::acceptAliasLearning,
+            onDismiss = viewModel::dismissAliasLearning
+        ) {
+            Text(
+                text = "剛才你將黑板簡稱「$aliasToken」修正為「$canonicalSubject」。\n\n要將它存入書包字典嗎？下次拍到「$aliasToken」時 AI 就會自動補全教材並排程！",
+                color = colors.inkSecondary,
+                fontSize = 13.sp,
+                lineHeight = 20.sp
+            )
         }
     }
 
@@ -854,6 +916,8 @@ private fun StudyCalendarTab(
     onJumpToday: () -> Unit,
     onSelectDate: (String) -> Unit,
     onToggleDone: (String) -> Unit,
+    onToggleSubtaskDone: (eventId: String, subtaskId: String) -> Unit,
+    onRescheduleOverdue: () -> Unit,
     onEditEvent: (StudyEvent) -> Unit,
     onDeleteEvent: (String) -> Unit,
     onAiScanExam: () -> Unit
@@ -861,19 +925,49 @@ private fun StudyCalendarTab(
     val colors = SeriesTheme.colors
     val todayKey = remember { XueerDateUtils.todayDateKey() }
     val dayEvents = state.eventsForSelectedDate
+    val daySubtasks = state.scheduledSubtasksForSelectedDate
+    val dayMinutes = state.scheduledStudyMinutesForSelectedDate
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
         contentPadding = PaddingValues(bottom = 86.dp)
     ) {
+        if (state.overdueSubtasksCount > 0) {
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.warningSoft, SeriesShapes.Card)
+                        .border(SeriesDimens.HairlineWidth, colors.warning.copy(alpha = 0.3f), SeriesShapes.Card)
+                        .clickable { onRescheduleOverdue() }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "有 ${state.overdueSubtasksCount} 項未完成讀書細項已逾期",
+                        color = colors.warning,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        text = "一鍵重排 →",
+                        color = colors.warning,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+
         item {
             StudyMonthCalendarCard(
                 month = state.calendarMonth,
                 selectedDateKey = state.selectedDateKey,
                 todayDateKey = todayKey,
                 examDates = state.examDates,
-                homeworkDates = state.homeworkDates,
+                homeworkDates = state.homeworkDates + state.studyPlanDates,
                 onPrevMonth = onPrevMonth,
                 onNextMonth = onNextMonth,
                 onJumpToday = onJumpToday,
@@ -905,7 +999,7 @@ private fun StudyCalendarTab(
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                         Box(modifier = Modifier.size(6.dp).background(colors.accent, CircleShape))
-                        Text("作業", color = colors.inkMuted, fontSize = 10.sp)
+                        Text("進度", color = colors.inkMuted, fontSize = 10.sp)
                     }
                     Row(
                         modifier = Modifier
@@ -933,7 +1027,87 @@ private fun StudyCalendarTab(
             }
         }
 
-        if (dayEvents.isEmpty()) {
+        // 當日自動排程的讀書細項（Phase 2 核心）
+        if (daySubtasks.isNotEmpty()) {
+            item {
+                SeriesSectionCard(
+                    title = if (dayMinutes > 0) "當日讀書進度 · 剩餘約 $dayMinutes 分鐘" else "當日讀書進度 · 已全數完成"
+                ) {
+                    daySubtasks.forEach { item: ScheduledSubtaskItem ->
+                        val sub = item.subtask
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(
+                                    if (sub.isDone) colors.paperBg else colors.cardBg,
+                                    SeriesShapes.Badge
+                                )
+                                .border(SeriesDimens.HairlineWidth, colors.hairline, SeriesShapes.Badge)
+                                .clickable { onToggleSubtaskDone(item.eventId, sub.id) }
+                                .padding(horizontal = 10.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .background(
+                                        if (sub.isDone) colors.accent else colors.cardBg,
+                                        SeriesShapes.Badge
+                                    )
+                                    .border(
+                                        1.5.dp,
+                                        if (sub.isDone) colors.accent else colors.inkMuted,
+                                        SeriesShapes.Badge
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (sub.isDone) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Check,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    if (item.subject.isNotBlank()) {
+                                        SeriesTag(text = item.subject)
+                                    }
+                                    if (sub.isReviewNode) {
+                                        Box(
+                                            modifier = Modifier
+                                                .background(colors.warningSoft, SeriesShapes.MicroTag)
+                                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                                        ) {
+                                            Text("考前複習", color = colors.warning, fontSize = 9.sp, fontWeight = FontWeight.Medium)
+                                        }
+                                    }
+                                }
+                                Text(
+                                    text = sub.title,
+                                    color = if (sub.isDone) colors.inkMuted else colors.inkPrimary,
+                                    fontSize = 13.sp,
+                                    textDecoration = if (sub.isDone) TextDecoration.LineThrough else TextDecoration.None
+                                )
+                            }
+                            Text(
+                                text = "${sub.estimatedMinutes} 分",
+                                color = colors.inkMuted,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (dayEvents.isEmpty() && daySubtasks.isEmpty()) {
             item {
                 Box(
                     modifier = Modifier
@@ -942,13 +1116,21 @@ private fun StudyCalendarTab(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = "這天沒有作業或考試，點右下角 ＋ 新增",
+                        text = "這天沒有考試或讀書排程，點「AI 拍小考」或右下角 ＋ 新增",
                         color = colors.inkMuted,
                         fontSize = 12.sp
                     )
                 }
             }
-        } else {
+        } else if (dayEvents.isNotEmpty()) {
+            item {
+                Text(
+                    text = "當日考試與作業 (${dayEvents.size})",
+                    color = colors.inkMuted,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
             items(dayEvents, key = { it.id }) { ev ->
                 StudyEventRow(
                     event = ev,
@@ -1197,6 +1379,13 @@ private fun StudyEventRow(
                 if (event.subject.isNotBlank()) {
                     SeriesTag(text = event.subject)
                 }
+                if (event.hasSubtasks) {
+                    Text(
+                        text = "進度 ${event.doneSubtaskCount}/${event.subtasks.size}",
+                        color = colors.inkMuted,
+                        fontSize = 10.sp
+                    )
+                }
             }
             Text(
                 text = event.title,
@@ -1204,6 +1393,15 @@ private fun StudyEventRow(
                 fontSize = 14.sp,
                 textDecoration = if (event.isDone) TextDecoration.LineThrough else TextDecoration.None
             )
+            if (event.resolvedMaterial.isNotBlank()) {
+                Text(
+                    text = "教材：${event.resolvedMaterial}",
+                    color = colors.inkSecondary,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             if (event.note.isNotBlank()) {
                 Text(
                     text = event.note,
@@ -1292,6 +1490,360 @@ private fun StudyEventDialog(
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
+    }
+}
+
+// ==================== 書包字典管理與 2 秒確認卡片 ====================
+
+@Composable
+private fun SubjectProfilesDialog(
+    profiles: List<SubjectProfile>,
+    onSaveProfile: (id: String?, canonicalSubject: String, aliasesRaw: String, materialName: String, rubricType: RubricType) -> Unit,
+    onDeleteProfile: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = SeriesTheme.colors
+    var editingProfile by remember { mutableStateOf<SubjectProfile?>(null) }
+    var isAddingNew by remember { mutableStateOf(false) }
+
+    SeriesFullScreenDetailDialog(
+        title = "書包字典（簡稱與教材）",
+        tag = "字典",
+        onDismiss = onDismiss,
+        trailingAction = {
+            TextButton(onClick = {
+                editingProfile = null
+                isAddingNew = true
+            }) {
+                Text("＋ 新增", color = colors.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    ) {
+        Text(
+            text = "建立各科的黑板簡稱（例如「英雜」→ 英文雜誌）與實際教材名稱，拍黑板時 AI 會自動補全並套用對應拆解模板。",
+            color = colors.inkSecondary,
+            fontSize = 12.sp,
+            lineHeight = 18.sp
+        )
+
+        if (profiles.isEmpty()) {
+            Box(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("尚無書包字典項目，點右上角「＋ 新增」", color = colors.inkMuted, fontSize = 12.sp)
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                profiles.forEach { profile ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(colors.cardBg, SeriesShapes.Card)
+                            .border(SeriesDimens.HairlineWidth, colors.hairline, SeriesShapes.Card)
+                            .clickable {
+                                editingProfile = profile
+                                isAddingNew = true
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = profile.canonicalSubject,
+                                    color = colors.inkPrimary,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                SeriesTag(text = profile.rubricType.label)
+                            }
+                            if (profile.materialName.isNotBlank()) {
+                                Text(
+                                    text = "教材：${profile.materialName}",
+                                    color = colors.inkSecondary,
+                                    fontSize = 11.sp
+                                )
+                            }
+                            if (profile.aliases.isNotEmpty()) {
+                                Text(
+                                    text = "簡稱：${profile.aliases.joinToString("、")}",
+                                    color = colors.inkMuted,
+                                    fontSize = 11.sp
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = { onDeleteProfile(profile.id) },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = "刪除",
+                                tint = colors.inkMuted,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (isAddingNew) {
+        val target = editingProfile
+        var subj by remember(target) { mutableStateOf(target?.canonicalSubject ?: "") }
+        var aliases by remember(target) { mutableStateOf(target?.aliases?.joinToString("、") ?: "") }
+        var material by remember(target) { mutableStateOf(target?.materialName ?: "") }
+        var rubric by remember(target) { mutableStateOf(target?.rubricType ?: RubricType.GENERAL) }
+
+        SeriesAlertDialog(
+            title = if (target != null) "編輯書包項目" else "新增書包項目",
+            icon = Icons.Outlined.MenuBook,
+            confirmText = "儲存",
+            dismissText = "取消",
+            onConfirm = {
+                onSaveProfile(target?.id, subj, aliases, material, rubric)
+                isAddingNew = false
+            },
+            onDismiss = { isAddingNew = false }
+        ) {
+            OutlinedTextField(
+                value = subj,
+                onValueChange = { subj = it },
+                label = { Text("標準科目（例：英文雜誌）") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = aliases,
+                onValueChange = { aliases = it },
+                label = { Text("黑板簡稱（頓號或逗號分隔）") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = material,
+                onValueChange = { material = it },
+                label = { Text("實際教材與期數（例：Live 12月號）") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            SeriesFilterChipRow(
+                items = RubricType.entries,
+                selectedItem = rubric,
+                labelOf = { it.label },
+                onSelect = { if (it != null) rubric = it },
+                allLabel = null
+            )
+        }
+    }
+}
+
+@Composable
+private fun BlackboardConfirmDialog(
+    candidates: List<DetectedExamCandidate>,
+    profiles: List<SubjectProfile>,
+    onToggleSelected: (String) -> Unit,
+    onUpdateCandidate: (
+        candidateId: String,
+        canonicalSubject: String?,
+        scopeDetail: String?,
+        examDateKey: String?,
+        type: StudyEventType?
+    ) -> Unit,
+    onConfirmAll: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = SeriesTheme.colors
+    val todayKey = remember { XueerDateUtils.todayDateKey() }
+    val quickDateOptions = remember(todayKey) {
+        listOf(
+            "今天" to todayKey,
+            "明天" to XueerDateUtils.addDays(todayKey, 1),
+            "後天" to XueerDateUtils.addDays(todayKey, 2),
+            "+3天" to XueerDateUtils.addDays(todayKey, 3),
+            "+7天" to XueerDateUtils.addDays(todayKey, 7)
+        )
+    }
+
+    SeriesFullScreenDetailDialog(
+        title = "2 秒確認卡片 (${candidates.count { it.isSelected }}/${candidates.size})",
+        tag = "AI 辨識",
+        onDismiss = onDismiss,
+        trailingAction = {
+            TextButton(onClick = onConfirmAll) {
+                Text("確認排程", color = colors.accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    ) {
+        Text(
+            text = "核對辨識出的科目、範圍與日期，按下「確認並自動排程」後會自動依模板拆解讀書細項並排進日曆：",
+            color = colors.inkSecondary,
+            fontSize = 12.sp,
+            lineHeight = 18.sp
+        )
+
+        candidates.forEach { c ->
+            val needsAttention = c.confidence != DetectionConfidence.HIGH || c.examDateKey == null
+            val borderColor = if (needsAttention) colors.warning else colors.hairline
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.cardBg, SeriesShapes.Card)
+                    .border(
+                        width = if (needsAttention) 1.5.dp else SeriesDimens.HairlineWidth,
+                        color = borderColor,
+                        shape = SeriesShapes.Card
+                    )
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                // 頂部：勾選 + 原始黑板文字 + 信心度標籤
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(20.dp)
+                                .background(
+                                    if (c.isSelected) colors.accent else colors.cardBg,
+                                    SeriesShapes.Badge
+                                )
+                                .border(
+                                    1.5.dp,
+                                    if (c.isSelected) colors.accent else colors.inkMuted,
+                                    SeriesShapes.Badge
+                                )
+                                .clickable { onToggleSelected(c.id) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (c.isSelected) {
+                                Icon(Icons.Outlined.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                            }
+                        }
+                        Text(
+                            text = "原文：${c.rawOcrText}",
+                            color = colors.inkMuted,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .background(
+                                if (needsAttention) colors.warningSoft else colors.accentSoft,
+                                SeriesShapes.MicroTag
+                            )
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = c.confidence.label,
+                            color = if (needsAttention) colors.warning else colors.accent,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+
+                if (needsAttention && c.needsReviewReason.isNotBlank()) {
+                    Text(
+                        text = "提醒：${c.needsReviewReason}",
+                        color = colors.warning,
+                        fontSize = 11.sp
+                    )
+                }
+
+                // 類型快選
+                SeriesFilterChipRow(
+                    items = StudyEventType.entries,
+                    selectedItem = c.type,
+                    labelOf = { it.label },
+                    onSelect = { if (it != null) onUpdateCandidate(c.id, null, null, null, it) },
+                    allLabel = null
+                )
+
+                // 科目與範圍編輯
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = c.canonicalSubject,
+                        onValueChange = { onUpdateCandidate(c.id, it, null, null, null) },
+                        label = { Text("科目", fontSize = 11.sp) },
+                        singleLine = true,
+                        modifier = Modifier.weight(0.45f)
+                    )
+                    OutlinedTextField(
+                        value = c.scopeDetail,
+                        onValueChange = { onUpdateCandidate(c.id, null, it, null, null) },
+                        label = { Text("考試／作業範圍", fontSize = 11.sp) },
+                        singleLine = true,
+                        modifier = Modifier.weight(0.55f)
+                    )
+                }
+
+                // 若對照字典科目可快速點選
+                if (profiles.isNotEmpty() && c.confidence == DetectionConfidence.LOW) {
+                    SeriesFilterChipRow(
+                        items = profiles.map { it.canonicalSubject },
+                        selectedItem = profiles.map { it.canonicalSubject }.firstOrNull { it == c.canonicalSubject },
+                        labelOf = { it },
+                        onSelect = { if (it != null) onUpdateCandidate(c.id, it, null, null, null) },
+                        allLabel = null
+                    )
+                }
+
+                // 日期顯示與快速選擇列
+                Text(
+                    text = if (c.examDateKey != null) {
+                        "日期：${XueerDateUtils.formatDisplayDate(c.examDateKey)}（${c.examDateKey}）"
+                    } else {
+                        "日期：尚未確定（請點下方快速指定）"
+                    },
+                    color = if (c.examDateKey == null) colors.warning else colors.inkPrimary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    quickDateOptions.forEach { (label, dateKey) ->
+                        FilterChip(
+                            selected = c.examDateKey == dateKey,
+                            onClick = { onUpdateCandidate(c.id, null, null, dateKey, null) },
+                            label = { Text(label, fontSize = 11.sp) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = colors.accentSoft,
+                                selectedLabelColor = colors.accent
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        SeriesPrimaryButton(
+            text = "確認並自動拆解排程（${candidates.count { it.isSelected }} 筆）",
+            onClick = onConfirmAll
+        )
+        Spacer(modifier = Modifier.height(12.dp))
     }
 }
 

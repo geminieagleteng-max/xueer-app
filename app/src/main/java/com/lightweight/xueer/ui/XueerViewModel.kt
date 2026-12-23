@@ -10,13 +10,18 @@ import androidx.lifecycle.viewModelScope
 import com.lightweight.xueer.ai.AiSettingsStore
 import com.lightweight.xueer.ai.GeminiVisionClient
 import com.lightweight.xueer.data.AppUsageTracker
+import com.lightweight.xueer.data.StudyPlanScheduler
 import com.lightweight.xueer.data.XueerRepository
 import com.lightweight.xueer.data.XueerSnapshot
 import com.lightweight.xueer.model.AppUsageCategory
 import com.lightweight.xueer.model.AppUsageEntry
 import com.lightweight.xueer.model.CalendarMonth
+import com.lightweight.xueer.model.DetectedExamCandidate
+import com.lightweight.xueer.model.RubricType
+import com.lightweight.xueer.model.ScheduledSubtaskItem
 import com.lightweight.xueer.model.StudyEvent
 import com.lightweight.xueer.model.StudyEventType
+import com.lightweight.xueer.model.SubjectProfile
 import com.lightweight.xueer.model.TimetableSlot
 import com.lightweight.xueer.model.UsageRange
 import com.lightweight.xueer.model.XueerDateUtils
@@ -40,8 +45,9 @@ data class XueerUiState(
     val draftSlotRoom: String = "",
     val draftSlotNote: String = "",
 
-    // Tab 1: Calendar (Homework & Exams)
+    // Tab 1: Calendar (Homework, Exams & Daily Study Plan)
     val events: List<StudyEvent> = emptyList(),
+    val subjectProfiles: List<SubjectProfile> = emptyList(),
     val calendarMonth: CalendarMonth = CalendarMonth.current(),
     val selectedDateKey: String = XueerDateUtils.todayDateKey(),
     val isEventDialogOpen: Boolean = false,
@@ -51,6 +57,10 @@ data class XueerUiState(
     val draftEventType: StudyEventType = StudyEventType.HOMEWORK,
     val draftEventDateKey: String = XueerDateUtils.todayDateKey(),
     val draftEventNote: String = "",
+
+    // 2-Second Confirmation Card & Alias Learning state
+    val pendingCandidates: List<DetectedExamCandidate> = emptyList(),
+    val pendingAliasLearning: Pair<String, String>? = null, // (aliasToken, canonicalSubject)
 
     // Tab 2: Phone App Usage Time
     val hasUsagePermission: Boolean = false,
@@ -97,6 +107,43 @@ data class XueerUiState(
     val pendingEventsCount: Int
         get() = events.count { !it.isDone }
 
+    val scheduledSubtasksForSelectedDate: List<ScheduledSubtaskItem>
+        get() = events
+            .filter { !it.isDone }
+            .flatMap { ev ->
+                ev.subtasks
+                    .filter { it.scheduledDateKey == selectedDateKey }
+                    .map { sub ->
+                        ScheduledSubtaskItem(
+                            eventId = ev.id,
+                            eventTitle = ev.title,
+                            subject = ev.subject,
+                            examDateKey = ev.dateKey,
+                            subtask = sub
+                        )
+                    }
+            }
+            .sortedWith(compareBy<ScheduledSubtaskItem> { it.subtask.isDone }.thenBy { it.examDateKey })
+
+    val scheduledStudyMinutesForSelectedDate: Int
+        get() = scheduledSubtasksForSelectedDate
+            .filter { !it.subtask.isDone }
+            .sumOf { it.subtask.estimatedMinutes }
+
+    val studyPlanDates: Set<String>
+        get() = events
+            .filter { !it.isDone }
+            .flatMap { ev -> ev.subtasks.filter { !it.isDone }.map { it.scheduledDateKey } }
+            .toSet()
+
+    val overdueSubtasksCount: Int
+        get() {
+            val today = XueerDateUtils.todayDateKey()
+            return events
+                .filter { !it.isDone }
+                .sumOf { ev -> ev.subtasks.count { !it.isDone && it.scheduledDateKey < today } }
+        }
+
     val totalUsageMs: Long
         get() = usageEntries.sumOf { it.totalTimeMs }
 
@@ -134,6 +181,7 @@ class XueerViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     timetable = snapshot.timetable,
                     events = snapshot.events,
+                    subjectProfiles = snapshot.subjectProfiles,
                     customAppCategories = snapshot.customAppCategories,
                     dailyEntertainmentLimitMin = snapshot.dailyEntertainmentLimitMin
                 )
@@ -147,6 +195,7 @@ class XueerViewModel(application: Application) : AndroidViewModel(application) {
         val snapshot = XueerSnapshot(
             timetable = s.timetable,
             events = s.events,
+            subjectProfiles = s.subjectProfiles,
             customAppCategories = s.customAppCategories,
             dailyEntertainmentLimitMin = s.dailyEntertainmentLimitMin
         )
@@ -271,30 +320,27 @@ class XueerViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
             val result = try {
-                GeminiVisionClient.parseStudyEventsFromPhoto(
+                GeminiVisionClient.detectBlackboardExams(
                     apiKey = s.aiApiKey,
                     model = s.aiModel,
                     bitmap = bitmap,
-                    referenceDateKey = XueerDateUtils.todayDateKey()
+                    referenceDateKey = XueerDateUtils.todayDateKey(),
+                    subjectProfiles = s.subjectProfiles
                 )
             } finally {
                 bitmap.recycle()
             }
 
             result.fold(
-                onSuccess = { newEvents ->
-                    val firstDate = newEvents.firstOrNull()?.dateKey ?: _uiState.value.selectedDateKey
+                onSuccess = { candidates ->
                     _uiState.update { cur ->
                         cur.copy(
-                            events = newEvents + cur.events,
-                            selectedDateKey = firstDate,
-                            calendarMonth = CalendarMonth.fromDateKey(firstDate),
+                            pendingCandidates = candidates,
                             isAiProcessing = false,
                             aiProcessingLabel = "",
-                            statusMessage = "AI 已辨識並加入 ${newEvents.size} 筆小考／作業至日曆！"
+                            statusMessage = null
                         )
                     }
-                    persistAsync()
                 },
                 onFailure = { err ->
                     _uiState.update {
@@ -307,6 +353,254 @@ class XueerViewModel(application: Application) : AndroidViewModel(application) {
                 }
             )
         }
+    }
+
+    // --- 2-Second Confirmation Card & Alias Learning ---
+
+    fun toggleCandidateSelected(candidateId: String) {
+        _uiState.update { s ->
+            s.copy(
+                pendingCandidates = s.pendingCandidates.map {
+                    if (it.id == candidateId) it.copy(isSelected = !it.isSelected) else it
+                }
+            )
+        }
+    }
+
+    fun updateCandidate(
+        candidateId: String,
+        canonicalSubject: String? = null,
+        scopeDetail: String? = null,
+        examDateKey: String? = null,
+        type: StudyEventType? = null
+    ) {
+        _uiState.update { s ->
+            s.copy(
+                pendingCandidates = s.pendingCandidates.map { c ->
+                    if (c.id != candidateId) c
+                    else {
+                        val newSubj = canonicalSubject ?: c.canonicalSubject
+                        val matchedProfile = s.subjectProfiles.firstOrNull { p ->
+                            p.canonicalSubject.equals(newSubj.trim(), ignoreCase = true) ||
+                                p.aliases.any { it.equals(newSubj.trim(), ignoreCase = true) }
+                        }
+                        c.copy(
+                            canonicalSubject = newSubj,
+                            resolvedMaterial = matchedProfile?.materialName ?: c.resolvedMaterial,
+                            scopeDetail = scopeDetail ?: c.scopeDetail,
+                            examDateKey = examDateKey ?: c.examDateKey,
+                            type = type ?: c.type
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun dismissCandidates() {
+        _uiState.update { it.copy(pendingCandidates = emptyList()) }
+    }
+
+    fun confirmDetectedCandidates() {
+        val s = _uiState.value
+        val selected = s.pendingCandidates.filter { it.isSelected }
+        if (selected.isEmpty()) {
+            _uiState.update { it.copy(pendingCandidates = emptyList()) }
+            return
+        }
+
+        val today = XueerDateUtils.todayDateKey()
+        var aliasToLearn: Pair<String, String>? = null
+
+        val createdEvents = selected.map { c ->
+            val cleanSubj = c.canonicalSubject.trim()
+            val origToken = c.originalSubjectToken.trim()
+            // 若使用者手動將原本未知的簡稱修正成標準科目，記錄下來詢問是否存入書包字典
+            if (aliasToLearn == null &&
+                origToken.isNotEmpty() &&
+                cleanSubj.isNotEmpty() &&
+                !origToken.equals(cleanSubj, ignoreCase = true)
+            ) {
+                val alreadyKnown = s.subjectProfiles.any { p ->
+                    p.canonicalSubject.equals(origToken, ignoreCase = true) ||
+                        p.aliases.any { it.equals(origToken, ignoreCase = true) }
+                }
+                if (!alreadyKnown) {
+                    aliasToLearn = origToken to cleanSubj
+                }
+            }
+
+            val finalDate = c.examDateKey ?: s.selectedDateKey
+            val title = buildString {
+                if (cleanSubj.isNotEmpty()) append(cleanSubj)
+                if (c.scopeDetail.isNotBlank()) {
+                    if (isNotEmpty()) append(" ")
+                    append(c.scopeDetail.trim())
+                }
+                if (isEmpty()) append(c.rawOcrText.ifBlank { c.type.label })
+            }
+            val baseEvent = StudyEvent(
+                title = title,
+                subject = cleanSubj,
+                type = c.type,
+                dateKey = finalDate,
+                rawOcrText = c.rawOcrText,
+                resolvedMaterial = c.resolvedMaterial,
+                scopeDetail = c.scopeDetail,
+                confidence = c.confidence
+            )
+            baseEvent.copy(
+                subtasks = StudyPlanScheduler.generateAndScheduleSubtasks(
+                    event = baseEvent,
+                    subjectProfiles = s.subjectProfiles,
+                    todayKey = today
+                )
+            )
+        }
+
+        val firstDate = createdEvents.firstOrNull()?.dateKey ?: s.selectedDateKey
+        val totalSubtasks = createdEvents.sumOf { it.subtasks.size }
+
+        _uiState.update { cur ->
+            cur.copy(
+                events = createdEvents + cur.events,
+                pendingCandidates = emptyList(),
+                pendingAliasLearning = aliasToLearn,
+                selectedDateKey = firstDate,
+                calendarMonth = CalendarMonth.fromDateKey(firstDate),
+                statusMessage = "已加入 ${createdEvents.size} 筆項目並自動排程 $totalSubtasks 個讀書細項！"
+            )
+        }
+        persistAsync()
+    }
+
+    fun acceptAliasLearning() {
+        val pair = _uiState.value.pendingAliasLearning ?: return
+        val (aliasToken, targetSubject) = pair
+        addAliasToProfile(aliasToken, targetSubject)
+        _uiState.update {
+            it.copy(
+                pendingAliasLearning = null,
+                statusMessage = "已將「$aliasToken」存入「$targetSubject」的書包字典！"
+            )
+        }
+    }
+
+    fun dismissAliasLearning() {
+        _uiState.update { it.copy(pendingAliasLearning = null) }
+    }
+
+    // --- Subject Dictionary (書包字典) Actions ---
+
+    fun saveSubjectProfile(
+        id: String?,
+        canonicalSubject: String,
+        aliasesRaw: String,
+        materialName: String,
+        rubricType: RubricType
+    ) {
+        val cleanSubject = canonicalSubject.trim()
+        if (cleanSubject.isEmpty()) return
+        val aliases = aliasesRaw
+            .split(",", "，", "、", " ")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+
+        val current = _uiState.value.subjectProfiles
+        val updated = if (id != null && current.any { it.id == id }) {
+            current.map { p ->
+                if (p.id == id) {
+                    p.copy(
+                        canonicalSubject = cleanSubject,
+                        aliases = aliases,
+                        materialName = materialName.trim(),
+                        rubricType = rubricType
+                    )
+                } else p
+            }
+        } else {
+            current + SubjectProfile(
+                canonicalSubject = cleanSubject,
+                aliases = aliases,
+                materialName = materialName.trim(),
+                rubricType = rubricType
+            )
+        }
+
+        _uiState.update {
+            it.copy(
+                subjectProfiles = updated,
+                statusMessage = "已儲存書包字典：$cleanSubject"
+            )
+        }
+        persistAsync()
+    }
+
+    fun deleteSubjectProfile(profileId: String) {
+        _uiState.update { s ->
+            s.copy(
+                subjectProfiles = s.subjectProfiles.filterNot { it.id == profileId },
+                statusMessage = "已移除書包字典項目"
+            )
+        }
+        persistAsync()
+    }
+
+    private fun addAliasToProfile(aliasToken: String, canonicalSubject: String) {
+        val current = _uiState.value.subjectProfiles
+        val existing = current.firstOrNull { it.canonicalSubject.equals(canonicalSubject, ignoreCase = true) }
+        val updated = if (existing != null) {
+            current.map { p ->
+                if (p.id == existing.id) {
+                    p.copy(aliases = (p.aliases + aliasToken).distinct())
+                } else p
+            }
+        } else {
+            current + SubjectProfile(
+                canonicalSubject = canonicalSubject,
+                aliases = listOf(aliasToken),
+                rubricType = RubricType.GENERAL
+            )
+        }
+        _uiState.update { it.copy(subjectProfiles = updated) }
+        persistAsync()
+    }
+
+    // --- Subtask & Local Rescheduler Actions ---
+
+    fun toggleSubtaskDone(eventId: String, subtaskId: String) {
+        _uiState.update { s ->
+            s.copy(
+                events = s.events.map { ev ->
+                    if (ev.id != eventId) ev
+                    else ev.copy(
+                        subtasks = ev.subtasks.map { sub ->
+                            if (sub.id == subtaskId) sub.copy(isDone = !sub.isDone) else sub
+                        }
+                    )
+                }
+            )
+        }
+        persistAsync()
+    }
+
+    fun rescheduleOverdueSubtasks() {
+        val (updatedEvents, movedCount) = StudyPlanScheduler.rescheduleOverdueEvents(
+            events = _uiState.value.events,
+            todayKey = XueerDateUtils.todayDateKey()
+        )
+        if (movedCount == 0) {
+            _uiState.update { it.copy(statusMessage = "目前沒有逾期未完成的讀書細項") }
+            return
+        }
+        _uiState.update {
+            it.copy(
+                events = updatedEvents,
+                statusMessage = "已將 $movedCount 個未完成細項依剩餘天數重新排程！"
+            )
+        }
+        persistAsync()
     }
 
     private fun decodeSampledBitmap(context: Context, uri: Uri, maxDim: Int): Bitmap? {
@@ -510,15 +804,27 @@ class XueerViewModel(application: Application) : AndroidViewModel(application) {
                 } else existing
             }
         } else {
-            listOf(
-                StudyEvent(
-                    title = resolvedTitle,
-                    subject = subject,
-                    type = s.draftEventType,
-                    dateKey = s.draftEventDateKey,
-                    note = s.draftEventNote.trim()
+            val matchedProfile = s.subjectProfiles.firstOrNull { p ->
+                p.canonicalSubject.equals(subject, ignoreCase = true) ||
+                    p.aliases.any { it.equals(subject, ignoreCase = true) }
+            }
+            val newEvent = StudyEvent(
+                title = resolvedTitle,
+                subject = matchedProfile?.canonicalSubject ?: subject,
+                type = s.draftEventType,
+                dateKey = s.draftEventDateKey,
+                note = s.draftEventNote.trim(),
+                resolvedMaterial = matchedProfile?.materialName.orEmpty(),
+                scopeDetail = title
+            )
+            val withSubtasks = newEvent.copy(
+                subtasks = StudyPlanScheduler.generateAndScheduleSubtasks(
+                    event = newEvent,
+                    subjectProfiles = s.subjectProfiles,
+                    todayKey = XueerDateUtils.todayDateKey()
                 )
-            ) + s.events
+            )
+            listOf(withSubtasks) + s.events
         }
 
         _uiState.update {

@@ -2,8 +2,12 @@ package com.lightweight.xueer.data
 
 import android.content.Context
 import com.lightweight.xueer.model.AppUsageCategory
+import com.lightweight.xueer.model.DetectionConfidence
+import com.lightweight.xueer.model.RubricType
 import com.lightweight.xueer.model.StudyEvent
 import com.lightweight.xueer.model.StudyEventType
+import com.lightweight.xueer.model.StudySubtask
+import com.lightweight.xueer.model.SubjectProfile
 import com.lightweight.xueer.model.TimetableSlot
 import com.lightweight.xueer.model.XueerDateUtils
 import com.lightweight.xueer.ui.theme.BrandConfig
@@ -15,6 +19,7 @@ import java.io.File
 data class XueerSnapshot(
     val timetable: Map<String, TimetableSlot>,
     val events: List<StudyEvent>,
+    val subjectProfiles: List<SubjectProfile> = emptyList(),
     val customAppCategories: Map<String, AppUsageCategory>,
     val dailyEntertainmentLimitMin: Int = 60
 )
@@ -61,6 +66,22 @@ class XueerRepository(context: Context) {
             val events = buildList {
                 for (i in 0 until eventsArr.length()) {
                     val obj = eventsArr.getJSONObject(i)
+                    val subArr = obj.optJSONArray("subtasks") ?: JSONArray()
+                    val subtasks = buildList {
+                        for (j in 0 until subArr.length()) {
+                            val sub = subArr.getJSONObject(j)
+                            add(
+                                StudySubtask(
+                                    id = sub.optString("id"),
+                                    title = sub.optString("title"),
+                                    estimatedMinutes = sub.optInt("estimatedMinutes", 15),
+                                    scheduledDateKey = sub.optString("scheduledDateKey", XueerDateUtils.todayDateKey()),
+                                    isDone = sub.optBoolean("isDone", false),
+                                    isReviewNode = sub.optBoolean("isReviewNode", false)
+                                )
+                            )
+                        }
+                    }
                     add(
                         StudyEvent(
                             id = obj.optString("id"),
@@ -70,10 +91,42 @@ class XueerRepository(context: Context) {
                             dateKey = obj.optString("dateKey", XueerDateUtils.todayDateKey()),
                             note = obj.optString("note"),
                             isDone = obj.optBoolean("isDone", false),
-                            createdAt = obj.optLong("createdAt", System.currentTimeMillis())
+                            createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
+                            rawOcrText = obj.optString("rawOcrText", ""),
+                            resolvedMaterial = obj.optString("resolvedMaterial", ""),
+                            scopeDetail = obj.optString("scopeDetail", ""),
+                            confidence = DetectionConfidence.fromNameOrDefault(obj.optString("confidence", "HIGH")),
+                            subtasks = subtasks
                         )
                     )
                 }
+            }
+
+            val profilesArr = root.optJSONArray("subjectProfiles")
+            val subjectProfiles = if (profilesArr != null) {
+                buildList {
+                    for (i in 0 until profilesArr.length()) {
+                        val obj = profilesArr.getJSONObject(i)
+                        val aliasArr = obj.optJSONArray("aliases") ?: JSONArray()
+                        val aliases = buildList {
+                            for (j in 0 until aliasArr.length()) {
+                                val a = aliasArr.optString(j).trim()
+                                if (a.isNotEmpty()) add(a)
+                            }
+                        }
+                        add(
+                            SubjectProfile(
+                                id = obj.optString("id"),
+                                canonicalSubject = obj.optString("canonicalSubject"),
+                                aliases = aliases,
+                                materialName = obj.optString("materialName"),
+                                rubricType = RubricType.fromNameOrDefault(obj.optString("rubricType"))
+                            )
+                        )
+                    }
+                }
+            } else {
+                defaultSubjectProfiles()
             }
 
             val catObj = root.optJSONObject("customAppCategories") ?: JSONObject()
@@ -90,6 +143,7 @@ class XueerRepository(context: Context) {
             XueerSnapshot(
                 timetable = timetable,
                 events = events,
+                subjectProfiles = subjectProfiles,
                 customAppCategories = customCats,
                 dailyEntertainmentLimitMin = limitMin
             )
@@ -114,6 +168,19 @@ class XueerRepository(context: Context) {
 
         val eventsArr = JSONArray()
         snapshot.events.forEach { ev ->
+            val subArr = JSONArray()
+            ev.subtasks.forEach { sub ->
+                subArr.put(
+                    JSONObject().apply {
+                        put("id", sub.id)
+                        put("title", sub.title)
+                        put("estimatedMinutes", sub.estimatedMinutes)
+                        put("scheduledDateKey", sub.scheduledDateKey)
+                        put("isDone", sub.isDone)
+                        put("isReviewNode", sub.isReviewNode)
+                    }
+                )
+            }
             eventsArr.put(
                 JSONObject().apply {
                     put("id", ev.id)
@@ -124,6 +191,26 @@ class XueerRepository(context: Context) {
                     put("note", ev.note)
                     put("isDone", ev.isDone)
                     put("createdAt", ev.createdAt)
+                    put("rawOcrText", ev.rawOcrText)
+                    put("resolvedMaterial", ev.resolvedMaterial)
+                    put("scopeDetail", ev.scopeDetail)
+                    put("confidence", ev.confidence.name)
+                    put("subtasks", subArr)
+                }
+            )
+        }
+
+        val profilesArr = JSONArray()
+        snapshot.subjectProfiles.forEach { p ->
+            val aliasArr = JSONArray()
+            p.aliases.forEach { aliasArr.put(it) }
+            profilesArr.put(
+                JSONObject().apply {
+                    put("id", p.id)
+                    put("canonicalSubject", p.canonicalSubject)
+                    put("aliases", aliasArr)
+                    put("materialName", p.materialName)
+                    put("rubricType", p.rubricType.name)
                 }
             )
         }
@@ -134,9 +221,10 @@ class XueerRepository(context: Context) {
         }
 
         val root = JSONObject().apply {
-            put("version", 1)
+            put("version", 2)
             put("timetable", slotsArr)
             put("events", eventsArr)
+            put("subjectProfiles", profilesArr)
             put("customAppCategories", catObj)
             put("dailyEntertainmentLimitMin", snapshot.dailyEntertainmentLimitMin)
         }
@@ -170,28 +258,76 @@ class XueerRepository(context: Context) {
             TimetableSlot(5, 7, "社團")
         ).associateBy { it.key }
 
+        val starterProfiles = defaultSubjectProfiles()
         val today = XueerDateUtils.todayDateKey()
-        val starterEvents = listOf(
+        val rawEvents = listOf(
             StudyEvent(
                 title = "數學習作 3-2 練習題",
                 subject = "數學",
                 type = StudyEventType.HOMEWORK,
                 dateKey = today,
+                scopeDetail = "習作 3-2",
                 note = "點課表格子可直接修改成自己的課表"
             ),
             StudyEvent(
                 title = "英文單字 Unit 5 聽寫",
                 subject = "英文",
                 type = StudyEventType.QUIZ,
-                dateKey = today
+                dateKey = XueerDateUtils.addDays(today, 2),
+                scopeDetail = "Unit 5 單字"
             )
         )
+        val starterEvents = rawEvents.map { ev ->
+            ev.copy(
+                subtasks = StudyPlanScheduler.generateAndScheduleSubtasks(ev, starterProfiles, today)
+            )
+        }
 
         return XueerSnapshot(
             timetable = starterSlots,
             events = starterEvents,
+            subjectProfiles = starterProfiles,
             customAppCategories = emptyMap(),
             dailyEntertainmentLimitMin = 60
         )
     }
+
+    private fun defaultSubjectProfiles(): List<SubjectProfile> = listOf(
+        SubjectProfile(
+            canonicalSubject = "英文雜誌",
+            aliases = listOf("英雜", "雜誌", "Live", "空英"),
+            materialName = "英文雜誌當月號",
+            rubricType = RubricType.MAGAZINE
+        ),
+        SubjectProfile(
+            canonicalSubject = "英文",
+            aliases = listOf("英", "英單", "英課"),
+            materialName = "高中英文課本",
+            rubricType = RubricType.TEXTBOOK
+        ),
+        SubjectProfile(
+            canonicalSubject = "數學",
+            aliases = listOf("數", "數習", "數講"),
+            materialName = "高中數學講義",
+            rubricType = RubricType.WORKBOOK
+        ),
+        SubjectProfile(
+            canonicalSubject = "國文",
+            aliases = listOf("國", "國習", "默寫"),
+            materialName = "高中地理／國文課本".replace("地理／", ""),
+            rubricType = RubricType.TEXTBOOK
+        ),
+        SubjectProfile(
+            canonicalSubject = "物理",
+            aliases = listOf("物", "物講"),
+            materialName = "高中物理講義",
+            rubricType = RubricType.WORKBOOK
+        ),
+        SubjectProfile(
+            canonicalSubject = "化學",
+            aliases = listOf("化", "化講"),
+            materialName = "高中化學講義",
+            rubricType = RubricType.WORKBOOK
+        )
+    )
 }

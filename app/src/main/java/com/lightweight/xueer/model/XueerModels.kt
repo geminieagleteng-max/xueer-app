@@ -56,8 +56,54 @@ enum class StudyEventType(val label: String, val isExam: Boolean) {
     }
 }
 
+enum class RubricType(val label: String) {
+    MAGAZINE("雜誌"),
+    TEXTBOOK("課本"),
+    WORKBOOK("習作／講義"),
+    GENERAL("一般");
+
+    companion object {
+        fun fromNameOrDefault(name: String): RubricType =
+            entries.firstOrNull { it.name == name } ?: GENERAL
+    }
+}
+
 /**
- * 日曆上的每日作業／考試項目
+ * 個人書包字典（user_subject_profile）：補全黑板簡稱與教材名稱
+ */
+data class SubjectProfile(
+    val id: String = UUID.randomUUID().toString(),
+    val canonicalSubject: String,
+    val aliases: List<String> = emptyList(),
+    val materialName: String = "",
+    val rubricType: RubricType = RubricType.GENERAL
+)
+
+enum class DetectionConfidence(val label: String) {
+    HIGH("高信心"),
+    MEDIUM("待確認"),
+    LOW("需核對");
+
+    companion object {
+        fun fromNameOrDefault(name: String): DetectionConfidence =
+            entries.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: MEDIUM
+    }
+}
+
+/**
+ * 拆解出的讀書細項（排程於特定日期）
+ */
+data class StudySubtask(
+    val id: String = UUID.randomUUID().toString(),
+    val title: String,
+    val estimatedMinutes: Int = 15,
+    val scheduledDateKey: String = XueerDateUtils.todayDateKey(),
+    val isDone: Boolean = false,
+    val isReviewNode: Boolean = false
+)
+
+/**
+ * 日曆上的每日作業／考試項目（對應 daily_exam_tasks）
  */
 data class StudyEvent(
     val id: String = UUID.randomUUID().toString(),
@@ -67,7 +113,44 @@ data class StudyEvent(
     val dateKey: String = XueerDateUtils.todayDateKey(),
     val note: String = "",
     val isDone: Boolean = false,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val rawOcrText: String = "",
+    val resolvedMaterial: String = "",
+    val scopeDetail: String = "",
+    val confidence: DetectionConfidence = DetectionConfidence.HIGH,
+    val subtasks: List<StudySubtask> = emptyList()
+) {
+    val hasSubtasks: Boolean get() = subtasks.isNotEmpty()
+    val doneSubtaskCount: Int get() = subtasks.count { it.isDone }
+    val totalEstimatedMinutes: Int get() = subtasks.sumOf { it.estimatedMinutes }
+}
+
+/**
+ * 拍黑板後的暫存候選項目（用於「2 秒確認卡片」）
+ */
+data class DetectedExamCandidate(
+    val id: String = UUID.randomUUID().toString(),
+    val rawOcrText: String,
+    val originalSubjectToken: String,
+    val canonicalSubject: String,
+    val resolvedMaterial: String = "",
+    val scopeDetail: String = "",
+    val type: StudyEventType = StudyEventType.QUIZ,
+    val examDateKey: String? = null,
+    val confidence: DetectionConfidence = DetectionConfidence.MEDIUM,
+    val needsReviewReason: String = "",
+    val isSelected: Boolean = true
+)
+
+/**
+ * 當日排程讀書細項的扁平檢視項目
+ */
+data class ScheduledSubtaskItem(
+    val eventId: String,
+    val eventTitle: String,
+    val subject: String,
+    val examDateKey: String,
+    val subtask: StudySubtask
 )
 
 enum class AppUsageCategory(val label: String, val isEntertainment: Boolean) {
@@ -176,6 +259,45 @@ object XueerDateUtils {
         }
         val dow = (cal.get(Calendar.DAY_OF_WEEK) - Calendar.SUNDAY).coerceIn(0, 6)
         return "$m 月 $d 日（${weekdayLabels[dow]}）"
+    }
+
+    fun weekdayLabelOf(dateKey: String): String {
+        val (y, m, d) = parseDateKey(dateKey)
+        val cal = Calendar.getInstance().apply {
+            clear()
+            set(y, m - 1, d)
+        }
+        val dow = (cal.get(Calendar.DAY_OF_WEEK) - Calendar.SUNDAY).coerceIn(0, 6)
+        return "星期${weekdayLabels[dow]}"
+    }
+
+    fun addDays(dateKey: String, deltaDays: Int): String {
+        val (y, m, d) = parseDateKey(dateKey)
+        val cal = Calendar.getInstance().apply {
+            clear()
+            set(y, m - 1, d)
+            add(Calendar.DAY_OF_YEAR, deltaDays)
+        }
+        return dateKeyOf(
+            cal.get(Calendar.YEAR),
+            cal.get(Calendar.MONTH) + 1,
+            cal.get(Calendar.DAY_OF_MONTH)
+        )
+    }
+
+    fun daysBetween(fromDateKey: String, toDateKey: String): Int {
+        val (fy, fm, fd) = parseDateKey(fromDateKey)
+        val (ty, tm, td) = parseDateKey(toDateKey)
+        val fromCal = Calendar.getInstance().apply {
+            clear()
+            set(fy, fm - 1, fd)
+        }
+        val toCal = Calendar.getInstance().apply {
+            clear()
+            set(ty, tm - 1, td)
+        }
+        val diffMs = toCal.timeInMillis - fromCal.timeInMillis
+        return (diffMs / 86_400_000L).toInt()
     }
 
     /**
